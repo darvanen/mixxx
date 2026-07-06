@@ -5,6 +5,7 @@
 #include "preferences/usersettings.h"
 #include "widget/wbasewidget.h"
 
+class AutoDJQueueDelegate;
 class KeyboardEventFilter;
 class Library;
 class PlaylistTableModel;
@@ -45,11 +46,22 @@ class WAutoDJQueue : public QWidget, public WBaseWidget {
     void slotModelReset();
 
   private:
+    /// Collapse the table to a single stretched title column painted by
+    /// AutoDJQueueDelegate with three stacked text lines per entry. Must run
+    /// after every WTrackTableView::loadTrackModel() call because that
+    /// installs a fresh header and restores its saved state.
+    void setupQueueColumns();
+    /// Set the vertical header's default section size to the delegate's
+    /// three-line row height for the table's current font.
+    void applyMultiLineRowHeight();
+
     QVBoxLayout* m_pLayout;
     QLabel* m_pHeaderLabel;
     WTrackTableView* m_pTrackTableView;
     // Owned by the AutoDJProcessor, we do NOT take ownership.
     PlaylistTableModel* m_pAutoDJTableModel;
+    // Owned by m_pTrackTableView (QObject parent).
+    AutoDJQueueDelegate* m_pQueueDelegate;
     // Selection restore across model resets: setTransitionTimeForRow() and
     // other writes call select() on the model, which resets it and clears
     // the table view's selection.

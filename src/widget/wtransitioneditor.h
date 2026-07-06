@@ -21,8 +21,20 @@ class QTimer;
 
 /// Visualizes the Auto DJ transition between two adjacent queue entries as
 /// two waveform lanes (outgoing on top, incoming below) sharing one
-/// wall-clock time axis. Wall-clock t = 0 is anchored at the outgoing
-/// track's outro end (the moment its deck stops).
+/// wall-clock time axis.
+///
+/// The view transform is explicit and user-owned: m_viewLeftWallSeconds
+/// and m_secondsPerPixel define the visible window. The mouse wheel zooms
+/// around the cursor; a left drag on blank space (anything that is not a
+/// handle dot, the Stop overlay or the incoming waveform) pans, as does a
+/// middle-button drag from anywhere. Loading a new track pair frames the
+/// transition region; a reload of the same pair (e.g. the model-reset
+/// re-fire after a live commit) preserves the transform exactly.
+///
+/// Each waveform's screen placement is anchored by the wall-clock time of
+/// its track time 0 (m_outgoingTrackZeroWall / m_incomingTrackZeroWall).
+/// When a new pair is loaded the outgoing track's outro end is placed at
+/// wall-clock t = 0, but nothing re-pins it afterwards.
 ///
 /// Each lane shows the track's volume envelope, drawn from its cues only:
 /// - Outgoing: full volume until the outro start, a linear fade-out ramp
@@ -33,12 +45,16 @@ class QTimer;
 /// - A = outro start (fade-out begin), B = outro end (stop point),
 /// - C = intro start (audio enters), D = intro end (fade-in complete).
 /// Dragging a dot moves that cue endpoint within its own track, clamped to
-/// 0 <= start <= end <= duration.
+/// 0 <= start <= end <= duration; the waveform anchors are untouched, so
+/// neither waveform ever moves on screen during a dot drag.
 ///
-/// The spacing value v does not shape the envelopes; it only positions the
-/// incoming lane horizontally so that the intro start lands at wall-clock
-/// -v (v > 0 overlap, v = 0 butt, v < 0 true silence gap of |v| seconds).
-/// Dragging the incoming lane's body changes v.
+/// The spacing value v is derived from the waveform alignment:
+/// v = wall(outro end) - wall(intro start), so v > 0 is overlap, v = 0 a
+/// butt joint, v < 0 a true silence gap of |v| seconds. Dragging B or C
+/// therefore edits v, which is committed together with the cue endpoint on
+/// release. Dragging the incoming waveform's body slides its anchor and
+/// edits v directly; setValue() repositions the incoming waveform from a
+/// given v.
 ///
 /// A plain click (press+release without movement, not on a handle dot) in
 /// either lane requests an audition of the transition from the clicked
@@ -52,6 +68,9 @@ class WTransitionOverlapView : public QWidget {
     /// Replaces the displayed track pair and resets the ramp endpoints from
     /// the tracks' cues (with the engine's fallbacks for missing cues). The
     /// override value is cleared; call setValue() afterwards to restore it.
+    /// A genuinely different pair re-anchors the waveforms and re-frames
+    /// the view; a reload of the same pair preserves the view transform and
+    /// the waveform anchors exactly.
     /// A null outgoing track means "no deck track for the outgoing side"
     /// (only possible for queue row 0).
     void setTracks(TrackPointer pOutgoingTrack,
@@ -78,6 +97,13 @@ class WTransitionOverlapView : public QWidget {
     /// stopRequested().
     void setPreviewActive(bool active);
 
+    /// Wall-clock position of the outgoing track's outro end on the view's
+    /// axis. The preview assumes t = 0 at the outro end on its own axis;
+    /// the editor translates between the two axes with this offset.
+    double outroEndWallSeconds() const {
+        return m_outgoingTrackZeroWall + m_outroEndSeconds;
+    }
+
     QSize minimumSizeHint() const override {
         // The height must stay low enough that the view plus the editor's
         // control row fit into a tight skin allotment.
@@ -91,7 +117,8 @@ class WTransitionOverlapView : public QWidget {
     void valueCommitted(double seconds);
     /// Emitted when a handle drag is released with a moved ramp endpoint.
     /// The value is the endpoint's new position in seconds within its own
-    /// track.
+    /// track. The outro end (B) and intro start (C) enter the derived v,
+    /// so their commit is followed by a valueCommitted() with the new v.
     void outroStartCommitted(double seconds);
     void outroEndCommitted(double seconds);
     void introStartCommitted(double seconds);
@@ -108,6 +135,8 @@ class WTransitionOverlapView : public QWidget {
     void mousePressEvent(QMouseEvent* pEvent) override;
     void mouseMoveEvent(QMouseEvent* pEvent) override;
     void mouseReleaseEvent(QMouseEvent* pEvent) override;
+    void wheelEvent(QWheelEvent* pEvent) override;
+    void resizeEvent(QResizeEvent* pEvent) override;
     void leaveEvent(QEvent* pEvent) override;
     void keyPressEvent(QKeyEvent* pEvent) override;
 
@@ -119,18 +148,33 @@ class WTransitionOverlapView : public QWidget {
         IntroStartHandle,
         IntroEndHandle,
         IncomingBody,
+        Pan,
     };
 
     double effectiveValue() const {
         return m_hasOverride ? m_valueSeconds : 0.0;
     }
-    double halfWindowSeconds() const;
     double wallClockToX(double wallSeconds) const;
     double xToWallClock(double x) const;
-    /// Wall-clock time where the incoming track's intro start lands.
-    double incomingStartWallSeconds() const {
-        return -effectiveValue();
+    // Wall-clock positions of the fade ramp endpoints, derived from the
+    // waveform anchors and the track-time cue positions.
+    double outroStartWallSeconds() const {
+        return m_outgoingTrackZeroWall + m_outroStartSeconds;
     }
+    double introStartWallSeconds() const {
+        return m_incomingTrackZeroWall + m_introStartSeconds;
+    }
+    double introEndWallSeconds() const {
+        return m_incomingTrackZeroWall + m_introEndSeconds;
+    }
+    /// The spacing value implied by the current waveform alignment.
+    double derivedValueSeconds() const {
+        return outroEndWallSeconds() - introStartWallSeconds();
+    }
+    /// Sets the view transform so the window spans the transition region
+    /// (both fade ramps and the outgoing stop moment) plus padding.
+    void frameTransition();
+    void beginPan(const QPointF& pos);
     QRectF outgoingLaneRect() const;
     QRectF incomingLaneRect() const;
     // Positions of the four envelope handle dots in widget coordinates.
@@ -156,6 +200,29 @@ class WTransitionOverlapView : public QWidget {
     QImage m_incomingOverview;
     double m_outgoingDurationSeconds;
     double m_incomingDurationSeconds;
+    // Identity of the loaded pair, used to distinguish a genuinely new
+    // pair (re-anchor and re-frame) from a reload of the same pair
+    // (preserve the transform and the anchors).
+    TrackId m_loadedOutgoingTrackId;
+    TrackId m_loadedIncomingTrackId;
+
+    // Explicit, user-owned view transform: the wall-clock time at the
+    // widget's left edge and the zoom level. Wheel and pan change only
+    // these two values.
+    double m_viewLeftWallSeconds;
+    double m_secondsPerPixel;
+    // A new pair was loaded but its override value is not known yet;
+    // setValue() finalizes the framing once it has positioned the
+    // incoming waveform.
+    bool m_framePending;
+    bool m_userAdjustedView;
+
+    // Wall-clock time of each track's time 0: the waveforms' screen
+    // placement is stored directly. Dot drags never touch these; a body
+    // drag moves the incoming anchor; setValue() repositions the incoming
+    // anchor from the given v.
+    double m_outgoingTrackZeroWall;
+    double m_incomingTrackZeroWall;
 
     // Track-time positions (seconds within the respective track) of the
     // four fade ramp endpoints. The "initial" values hold the last
@@ -177,10 +244,12 @@ class WTransitionOverlapView : public QWidget {
     bool m_dragValueChanged;
     double m_dragStartX;
     double m_dragSecondsPerPixel;
-    double m_dragStartValueSeconds;
     // Drag-start position of the ramp endpoint being dragged (only one
     // handle can be dragged at a time).
     double m_dragStartAnchorSeconds;
+    // Drag-start state of a body drag / a pan drag.
+    double m_dragStartIncomingZeroWall;
+    double m_dragStartViewLeftWall;
 
     // A press in a lane (not on a handle dot) is a click candidate; if the
     // pointer stays within the click threshold until release, it requests
@@ -283,9 +352,12 @@ class WTransitionEditor : public QWidget, public WBaseWidget {
     /// the first interesting moment of the transition.
     double defaultPreviewWallStart() const;
     void ensurePreviewDeckControls();
-    /// (Re)starts the headphone preview from the given wall-clock time
-    /// (t = 0 at the outgoing track's outro end). Restarting reuses preview
-    /// decks that already hold the right tracks.
+    /// (Re)starts the headphone preview from the given time on the
+    /// preview's own axis, which pins t = 0 at the outgoing track's outro
+    /// end. The view's wall axis may place the outro end elsewhere (after
+    /// dot drags or pans); callers translate between the axes with
+    /// WTransitionOverlapView::outroEndWallSeconds(). Restarting reuses
+    /// preview decks that already hold the right tracks.
     void startPreviewAt(double wallStartSeconds);
     void beginPreviewPlayback();
     void stopPreview();
@@ -333,9 +405,14 @@ class WTransitionEditor : public QWidget, public WBaseWidget {
     // deck starts at m_previewIncomingStartElapsed (true silence for
     // negative spacing) with its volume following the intro ramp.
     bool m_previewHasOutgoing;
-    // Wall-clock time at which the running preview's playback started;
-    // wall = m_previewWallStartSeconds + elapsed drives the playhead.
+    // Time on the preview axis at which the running preview's playback
+    // started; m_previewWallStartSeconds + elapsed is the playback
+    // position on the preview axis. Adding m_previewViewWallOffsetSeconds
+    // (the view-axis wall time of the outgoing outro end, snapshotted at
+    // preview start) translates it onto the view's wall axis for the
+    // playhead.
     double m_previewWallStartSeconds;
+    double m_previewViewWallOffsetSeconds;
     double m_previewOutgoingStartSeconds;
     double m_previewOutroStartElapsed;
     double m_previewOutroEndElapsed;

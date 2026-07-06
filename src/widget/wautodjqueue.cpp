@@ -1,5 +1,6 @@
 #include "widget/wautodjqueue.h"
 
+#include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QVBoxLayout>
@@ -7,9 +8,12 @@
 #include <algorithm>
 
 #include "controllers/keyboard/keyboardeventfilter.h"
+#include "library/columncache.h"
 #include "library/library.h"
 #include "library/playlisttablemodel.h"
+#include "library/tabledelegates/autodjqueuedelegate.h"
 #include "moc_wautodjqueue.cpp"
+#include "util/assert.h"
 #include "widget/wlibrary.h"
 #include "widget/wtracktableview.h"
 
@@ -26,6 +30,7 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
                   pLibrary,
                   WLibrary::kDefaultTrackTableBackgroundColorOpacity)),
           m_pAutoDJTableModel(nullptr),
+          m_pQueueDelegate(nullptr),
           m_rowToRestore(-1),
           m_inModelReset(false) {
     // Hardcoded so the header is readable on the dark skin backgrounds;
@@ -50,14 +55,19 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
             pLibrary,
             &Library::slotLoadTrackToPlayer);
 
+    // Row heights are derived from the delegate's three-line layout in
+    // applyMultiLineRowHeight(). Library::setTrackTableRowHeight is
+    // deliberately NOT connected here: it would shrink the rows back to the
+    // single-line height configured for the regular library tables. A font
+    // change alters the required three-line height, so re-apply it after
+    // every font update.
     connect(pLibrary,
             &Library::setTrackTableFont,
-            m_pTrackTableView,
-            &WTrackTableView::setTrackTableFont);
-    connect(pLibrary,
-            &Library::setTrackTableRowHeight,
-            m_pTrackTableView,
-            &WTrackTableView::setTrackTableRowHeight);
+            this,
+            [this](const QFont& font) {
+                m_pTrackTableView->setTrackTableFont(font);
+                applyMultiLineRowHeight();
+            });
     connect(pLibrary,
             &Library::setSelectedClick,
             m_pTrackTableView,
@@ -67,7 +77,6 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
     // may have been emitted before this widget was created while parsing
     // the skin.
     m_pTrackTableView->setTrackTableFont(pLibrary->getTrackTableFont());
-    m_pTrackTableView->setTrackTableRowHeight(pLibrary->getTrackTableRowHeight());
     m_pTrackTableView->setSelectedClick(pLibrary->selectedClickEnabled());
 
     // A distinct drag-and-drop identifier: drops whose source identifier
@@ -79,6 +88,7 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
     m_pAutoDJTableModel = pLibrary->autoDJTableModel();
     if (m_pAutoDJTableModel) {
         m_pTrackTableView->loadTrackModel(m_pAutoDJTableModel);
+        setupQueueColumns();
         QItemSelectionModel* pSelectionModel = m_pTrackTableView->selectionModel();
         if (pSelectionModel) {
             connect(pSelectionModel,
@@ -117,6 +127,58 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
         qWarning() << "WAutoDJQueue: Auto DJ table model is not available,"
                    << "the queue panel will remain empty";
     }
+}
+
+void WAutoDJQueue::setupQueueColumns() {
+    // loadTrackModel() installed a WTrackTableViewHeader that persists its
+    // state as a model setting ("header_state_pb") shared with the regular
+    // Auto DJ table view (same PlaylistTableModel instance). Replace it with
+    // a plain QHeaderView so the queue's single-column layout is neither
+    // saved on shutdown (which would hide almost every column in the Auto DJ
+    // view on the next start) nor clobbered by that view's saved state.
+    // A plain header also never gets saveHeaderState() called on it, because
+    // WTrackTableView only saves headers that cast to WTrackTableViewHeader.
+    auto* pHeader = new QHeaderView(Qt::Horizontal, m_pTrackTableView);
+    m_pTrackTableView->setHorizontalHeader(pHeader);
+    pHeader->hide();
+
+    const int titleColumn = m_pAutoDJTableModel->fieldIndex(
+            ColumnCache::COLUMN_LIBRARYTABLE_TITLE);
+    VERIFY_OR_DEBUG_ASSERT(titleColumn >= 0) {
+        return;
+    }
+    // Hide everything except the title column; the delegate pulls position,
+    // artist, duration, BPM and transition data from the model directly, so
+    // those columns do not need to be visible.
+    const int columnCount = m_pAutoDJTableModel->columnCount();
+    for (int i = 0; i < columnCount; ++i) {
+        pHeader->setSectionHidden(i, i != titleColumn);
+    }
+    // The single visible column fills the entire viewport width.
+    pHeader->setSectionResizeMode(titleColumn, QHeaderView::Stretch);
+
+    // Paint each entry as three stacked text lines. The delegate replaces
+    // whatever delegateForColumn() assigned to the title column (none, as of
+    // today). The view does not own delegates, so delete the old one like
+    // WTrackTableView::loadTrackModel() does.
+    auto* pQueueDelegate = new AutoDJQueueDelegate(m_pTrackTableView);
+    QAbstractItemDelegate* pOldDelegate =
+            m_pTrackTableView->itemDelegateForColumn(titleColumn);
+    m_pTrackTableView->setItemDelegateForColumn(titleColumn, pQueueDelegate);
+    delete pOldDelegate;
+    m_pQueueDelegate = pQueueDelegate;
+
+    applyMultiLineRowHeight();
+}
+
+void WAutoDJQueue::applyMultiLineRowHeight() {
+    if (!m_pQueueDelegate) {
+        // A font change can arrive before the model (and thus the delegate)
+        // is available.
+        return;
+    }
+    m_pTrackTableView->verticalHeader()->setDefaultSectionSize(
+            m_pQueueDelegate->preferredRowHeight());
 }
 
 int WAutoDJQueue::currentQueueRow() const {

@@ -7,9 +7,11 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QStackedLayout>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 
@@ -31,9 +33,15 @@
 
 namespace {
 
-// Extra wall-clock seconds shown on each side of the transition region.
-constexpr double kWindowPaddingSeconds = 30.0;
+// Extra wall-clock seconds framed on each side of the transition region
+// when a new track pair is loaded.
+constexpr double kFramePaddingSeconds = 10.0;
 constexpr double kMaxTransitionSeconds = 600.0;
+// Mousewheel zoom factor per notch step and the zoom range of the view
+// transform.
+constexpr double kZoomStepFactor = 1.15;
+constexpr double kMinSecondsPerPixel = 0.002;
+constexpr double kMaxSecondsPerPixel = 10.0;
 // Envelope handle dots: drawn radius and the (larger) grab zone radius.
 constexpr double kHandleRadiusPx = 3.5;
 constexpr double kHandleGrabRadiusPx = 8.0;
@@ -284,6 +292,12 @@ WTransitionOverlapView::WTransitionOverlapView(QWidget* pParent)
         : QWidget(pParent),
           m_outgoingDurationSeconds(0.0),
           m_incomingDurationSeconds(0.0),
+          m_viewLeftWallSeconds(-kFramePaddingSeconds),
+          m_secondsPerPixel(0.1),
+          m_framePending(false),
+          m_userAdjustedView(false),
+          m_outgoingTrackZeroWall(0.0),
+          m_incomingTrackZeroWall(0.0),
           m_outroStartSeconds(0.0),
           m_outroEndSeconds(0.0),
           m_introStartSeconds(0.0),
@@ -298,8 +312,9 @@ WTransitionOverlapView::WTransitionOverlapView(QWidget* pParent)
           m_dragValueChanged(false),
           m_dragStartX(0.0),
           m_dragSecondsPerPixel(0.0),
-          m_dragStartValueSeconds(0.0),
           m_dragStartAnchorSeconds(0.0),
+          m_dragStartIncomingZeroWall(0.0),
+          m_dragStartViewLeftWall(0.0),
           m_pressIsClickCandidate(false),
           m_previewActive(false),
           m_stopButtonHovered(false) {
@@ -313,6 +328,19 @@ void WTransitionOverlapView::setTracks(TrackPointer pOutgoingTrack,
         TrackPointer pIncomingTrack,
         const QImage& outgoingOverview,
         const QImage& incomingOverview) {
+    const TrackId outgoingId =
+            pOutgoingTrack ? pOutgoingTrack->getId() : TrackId();
+    const TrackId incomingId =
+            pIncomingTrack ? pIncomingTrack->getId() : TrackId();
+    // The model-reset re-fire after every live commit reloads the same
+    // pair; the user's pan/zoom and the waveform anchors must survive it
+    // so nothing jumps on screen. Only a genuinely different pair
+    // re-anchors the waveforms and re-frames the view.
+    const bool samePair = incomingId.isValid() &&
+            outgoingId == m_loadedOutgoingTrackId &&
+            incomingId == m_loadedIncomingTrackId;
+    m_loadedOutgoingTrackId = outgoingId;
+    m_loadedIncomingTrackId = incomingId;
     m_pOutgoingTrack = pOutgoingTrack;
     m_pIncomingTrack = pIncomingTrack;
     m_outgoingOverview = outgoingOverview;
@@ -331,6 +359,18 @@ void WTransitionOverlapView::setTracks(TrackPointer pOutgoingTrack,
     m_initialIntroEndSeconds = m_introEndSeconds;
     m_hasOverride = false;
     m_valueSeconds = 0.0;
+    if (!samePair) {
+        // Initial anchoring convention: the outgoing track's outro end at
+        // wall-clock t = 0. The incoming anchor is provisional (v = 0)
+        // until the following setValue() call positions it from the
+        // stored override.
+        m_outgoingTrackZeroWall = -m_outroEndSeconds;
+        m_incomingTrackZeroWall = m_outgoingTrackZeroWall +
+                m_outroEndSeconds - m_introStartSeconds;
+        m_userAdjustedView = false;
+        m_framePending = true;
+        frameTransition();
+    }
     m_dragTarget = DragTarget::None;
     m_dragValueChanged = false;
     m_pressIsClickCandidate = false;
@@ -372,27 +412,41 @@ void WTransitionOverlapView::setValue(std::optional<double> seconds) {
     } else {
         m_valueSeconds = 0.0;
     }
+    // v is defined by the alignment of the two waveforms on the wall axis:
+    // v = wall(outro end) - wall(intro start). Setting v explicitly
+    // repositions the incoming waveform to match. After a B/C dot drag or
+    // body drag commit this reproduces the anchor the drag left behind
+    // (the committed v was derived from it), so nothing moves on screen.
+    m_incomingTrackZeroWall = m_outgoingTrackZeroWall + m_outroEndSeconds -
+            m_introStartSeconds - effectiveValue();
+    if (m_framePending) {
+        m_framePending = false;
+        frameTransition();
+    }
     update();
 }
 
-double WTransitionOverlapView::halfWindowSeconds() const {
-    // The window must cover the spacing offset and both fade ramps so all
-    // four handles stay reachable.
-    const double reach = std::max({std::abs(effectiveValue()),
-            m_outroEndSeconds - m_outroStartSeconds,
-            std::abs(incomingStartWallSeconds()) +
-                    (m_introEndSeconds - m_introStartSeconds)});
-    return reach + kWindowPaddingSeconds;
+void WTransitionOverlapView::frameTransition() {
+    // Frame the transition region with padding on both sides so both fade
+    // ramps and the outgoing stop moment are visible.
+    const double left =
+            std::min(outroStartWallSeconds(), introStartWallSeconds()) -
+            kFramePaddingSeconds;
+    const double right =
+            std::max(outroEndWallSeconds(), introEndWallSeconds()) +
+            kFramePaddingSeconds;
+    m_secondsPerPixel = std::clamp((right - left) / std::max(1, width()),
+            kMinSecondsPerPixel,
+            kMaxSecondsPerPixel);
+    m_viewLeftWallSeconds = left;
 }
 
 double WTransitionOverlapView::wallClockToX(double wallSeconds) const {
-    const double halfWindow = halfWindowSeconds();
-    return (wallSeconds + halfWindow) / (2.0 * halfWindow) * width();
+    return (wallSeconds - m_viewLeftWallSeconds) / m_secondsPerPixel;
 }
 
 double WTransitionOverlapView::xToWallClock(double x) const {
-    const double halfWindow = halfWindowSeconds();
-    return x / std::max(1, width()) * (2.0 * halfWindow) - halfWindow;
+    return m_viewLeftWallSeconds + x * m_secondsPerPixel;
 }
 
 QRectF WTransitionOverlapView::outgoingLaneRect() const {
@@ -411,32 +465,30 @@ QRectF WTransitionOverlapView::incomingLaneRect() const {
 QPointF WTransitionOverlapView::outroStartHandlePos() const {
     // Handle A: fade-out begin, at full volume level.
     const QRectF lane = outgoingLaneRect();
-    return QPointF(wallClockToX(m_outroStartSeconds - m_outroEndSeconds),
+    return QPointF(wallClockToX(outroStartWallSeconds()),
             lane.top() + kEnvelopePadPx);
 }
 
 QPointF WTransitionOverlapView::outroEndHandlePos() const {
-    // Handle B: fade-out end / stop point, at zero volume level. The outro
-    // end defines wall-clock t = 0, so this dot never moves; dragging it
-    // slides the outgoing waveform underneath instead.
+    // Handle B: fade-out end / stop point, at zero volume level. Dragging
+    // it moves the cue within the outgoing track; the waveform stays put.
     const QRectF lane = outgoingLaneRect();
-    return QPointF(wallClockToX(0.0), lane.bottom() - kEnvelopePadPx);
+    return QPointF(wallClockToX(outroEndWallSeconds()),
+            lane.bottom() - kEnvelopePadPx);
 }
 
 QPointF WTransitionOverlapView::introStartHandlePos() const {
-    // Handle C: audio enters at zero volume. Its wall-clock position is
-    // pinned to -v by the spacing, so dragging it slides the incoming
-    // waveform underneath.
+    // Handle C: audio enters at zero volume. Dragging it moves the cue
+    // within the incoming track; the waveform stays put.
     const QRectF lane = incomingLaneRect();
-    return QPointF(wallClockToX(incomingStartWallSeconds()),
+    return QPointF(wallClockToX(introStartWallSeconds()),
             lane.bottom() - kEnvelopePadPx);
 }
 
 QPointF WTransitionOverlapView::introEndHandlePos() const {
     // Handle D: fade-in complete, at full volume level.
     const QRectF lane = incomingLaneRect();
-    return QPointF(wallClockToX(incomingStartWallSeconds() +
-                           (m_introEndSeconds - m_introStartSeconds)),
+    return QPointF(wallClockToX(introEndWallSeconds()),
             lane.top() + kEnvelopePadPx);
 }
 
@@ -456,10 +508,12 @@ void WTransitionOverlapView::drawLane(QPainter* pPainter,
     // The track occupies the wall-clock interval
     // [laneOriginWallSeconds, laneOriginWallSeconds + duration]. Only the
     // part inside the visible window is drawn.
-    const double halfWindow = halfWindowSeconds();
-    const double visibleWallStart = std::max(-halfWindow, laneOriginWallSeconds);
-    const double visibleWallEnd =
-            std::min(halfWindow, laneOriginWallSeconds + durationSeconds);
+    const double viewRightWallSeconds = m_viewLeftWallSeconds +
+            std::max(1, width()) * m_secondsPerPixel;
+    const double visibleWallStart =
+            std::max(m_viewLeftWallSeconds, laneOriginWallSeconds);
+    const double visibleWallEnd = std::min(
+            viewRightWallSeconds, laneOriginWallSeconds + durationSeconds);
     if (visibleWallEnd <= visibleWallStart) {
         return;
     }
@@ -551,7 +605,7 @@ void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
             outLane,
             m_outgoingOverview,
             m_outgoingDurationSeconds,
-            -m_outroEndSeconds,
+            m_outgoingTrackZeroWall,
             m_pOutgoingTrack
                     ? tr("No waveform, analyze the track in the library")
                     : tr("No deck track for the outgoing side"));
@@ -559,23 +613,25 @@ void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
             inLane,
             m_incomingOverview,
             m_incomingDurationSeconds,
-            incomingStartWallSeconds() - m_introStartSeconds,
+            m_incomingTrackZeroWall,
             tr("No waveform, analyze the track in the library"));
 
-    // Shade the overlap between the outro end and the intro start, or the
-    // true-silence gap between them for negative spacing.
-    const double v = effectiveValue();
-    if (v > 0) {
-        const double x1 = wallClockToX(-v);
-        const double x2 = wallClockToX(0.0);
+    // Shade the overlap between the intro start and the outro end, or the
+    // true-silence gap between them for negative spacing. Both regions are
+    // derived from the wall positions so they follow B/C dot drags live.
+    const double outroEndWall = outroEndWallSeconds();
+    const double introStartWall = introStartWallSeconds();
+    if (outroEndWall > introStartWall) {
+        const double x1 = wallClockToX(introStartWall);
+        const double x2 = wallClockToX(outroEndWall);
         painter.fillRect(
                 QRectF(x1, outLane.top(), x2 - x1, inLane.bottom() - outLane.top()),
                 kOverlapShadeColor);
-    } else if (m_hasOverride && v < 0) {
-        // The wall-clock span between the outgoing stop (t = 0) and the
-        // incoming entry (t = -v): the engine inserts real silence here.
-        const double x1 = wallClockToX(0.0);
-        const double x2 = wallClockToX(-v);
+    } else if (m_hasOverride && outroEndWall < introStartWall) {
+        // The wall-clock span between the outgoing stop and the incoming
+        // entry: the engine inserts real silence here.
+        const double x1 = wallClockToX(outroEndWall);
+        const double x2 = wallClockToX(introStartWall);
         const QRectF gapRect(
                 x1, outLane.top(), x2 - x1, inLane.bottom() - outLane.top());
         painter.fillRect(gapRect, kGapShadeColor);
@@ -662,8 +718,16 @@ WTransitionOverlapView::DragTarget WTransitionOverlapView::hitTest(
     if (best != DragTarget::None) {
         return best;
     }
-    if (incomingLaneRect().contains(pos)) {
-        return DragTarget::IncomingBody;
+    // The body drag (spacing edit) only applies within the horizontal span
+    // where the incoming waveform actually draws; the rest of the lane is
+    // pannable blank space.
+    if (m_incomingDurationSeconds > 0 && incomingLaneRect().contains(pos)) {
+        const double wallSeconds = xToWallClock(pos.x());
+        if (wallSeconds >= m_incomingTrackZeroWall &&
+                wallSeconds <=
+                        m_incomingTrackZeroWall + m_incomingDurationSeconds) {
+            return DragTarget::IncomingBody;
+        }
     }
     return DragTarget::None;
 }
@@ -689,7 +753,27 @@ void WTransitionOverlapView::updateHoverCursor(const QPointF& pos) {
     }
 }
 
+void WTransitionOverlapView::beginPan(const QPointF& pos) {
+    m_dragTarget = DragTarget::Pan;
+    m_dragValueChanged = false;
+    m_dragStartX = pos.x();
+    m_dragSecondsPerPixel = m_secondsPerPixel;
+    m_dragStartViewLeftWall = m_viewLeftWallSeconds;
+    setCursor(Qt::ClosedHandCursor);
+}
+
 void WTransitionOverlapView::mousePressEvent(QMouseEvent* pEvent) {
+    if (m_dragTarget != DragTarget::None) {
+        // A second button pressed while a drag is running is ignored.
+        return;
+    }
+    if (pEvent->button() == Qt::MiddleButton) {
+        // A middle-button drag pans from anywhere, also over handle dots
+        // and the incoming waveform.
+        m_pressIsClickCandidate = false;
+        beginPan(pEvent->position());
+        return;
+    }
     if (pEvent->button() != Qt::LeftButton) {
         m_pressIsClickCandidate = false;
         QWidget::mousePressEvent(pEvent);
@@ -711,17 +795,19 @@ void WTransitionOverlapView::mousePressEvent(QMouseEvent* pEvent) {
             (outgoingLaneRect().contains(m_pressPos) ||
                     incomingLaneRect().contains(m_pressPos));
     if (target == DragTarget::None) {
+        // Blank space (not a handle dot, not the Stop overlay, not the
+        // incoming waveform) pans the view; a movement-free release still
+        // auditions from the clicked point.
+        beginPan(pEvent->position());
         return;
     }
 
     m_dragTarget = target;
     m_dragValueChanged = false;
     m_dragStartX = pEvent->position().x();
-    // Freeze the scale for the whole drag. The window width depends on the
-    // value and the ramp lengths, so recomputing it per move event would
-    // make drags accelerate away from the cursor.
-    m_dragSecondsPerPixel = 2.0 * halfWindowSeconds() / std::max(1, width());
-    m_dragStartValueSeconds = effectiveValue();
+    // Freeze the scale for the whole drag; wheel zoom is ignored while a
+    // drag is running.
+    m_dragSecondsPerPixel = m_secondsPerPixel;
     switch (target) {
     case DragTarget::OutroStartHandle:
         m_dragStartAnchorSeconds = m_outroStartSeconds;
@@ -740,6 +826,7 @@ void WTransitionOverlapView::mousePressEvent(QMouseEvent* pEvent) {
     }
 
     if (target == DragTarget::IncomingBody) {
+        m_dragStartIncomingZeroWall = m_incomingTrackZeroWall;
         setCursor(Qt::ClosedHandCursor);
         // Creating an override for a fresh grab is deferred to the first
         // move past the click threshold, so a plain click stays a click
@@ -761,6 +848,26 @@ void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
 
     const double deltaSeconds =
             (pEvent->position().x() - m_dragStartX) * m_dragSecondsPerPixel;
+    // A dragged B (outro end) or C (intro start) dot changes the derived
+    // spacing v = wall(outro end) - wall(intro start) live; once the
+    // endpoint has moved past the wiggle threshold, the drag becomes a
+    // value edit that is committed (cue and v together) on release.
+    const auto updateDerivedValue = [this](double current, double initial) {
+        if (!m_dragValueChanged &&
+                std::abs(current - initial) <= kMinAnchorMoveSeconds) {
+            return;
+        }
+        m_dragValueChanged = true;
+        const bool overrideCreated = !m_hasOverride;
+        m_hasOverride = true;
+        const double value = std::clamp(derivedValueSeconds(),
+                -kMaxTransitionSeconds,
+                kMaxTransitionSeconds);
+        if (overrideCreated || value != m_valueSeconds) {
+            m_valueSeconds = value;
+            emit valueEdited(m_valueSeconds);
+        }
+    };
     switch (m_dragTarget) {
     case DragTarget::OutroStartHandle: {
         if (m_outgoingDurationSeconds <= 0) {
@@ -779,11 +886,12 @@ void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
             break;
         }
         // The stop point cannot cross the fade-out begin or leave the
-        // track.
+        // track. Only the cue moves; the waveform anchors stay put.
         m_outroEndSeconds = std::clamp(
                 m_dragStartAnchorSeconds + deltaSeconds,
                 m_outroStartSeconds,
                 m_outgoingDurationSeconds);
+        updateDerivedValue(m_outroEndSeconds, m_initialOutroEndSeconds);
         update();
         break;
     }
@@ -791,11 +899,13 @@ void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
         if (m_incomingDurationSeconds <= 0) {
             break;
         }
-        // The fade-in begin cannot cross its end or leave the track.
+        // The fade-in begin cannot cross its end or leave the track. Only
+        // the cue moves; the waveform anchors stay put.
         m_introStartSeconds = std::clamp(
                 m_dragStartAnchorSeconds + deltaSeconds,
                 0.0,
                 m_introEndSeconds);
+        updateDerivedValue(m_introStartSeconds, m_initialIntroStartSeconds);
         update();
         break;
     }
@@ -816,31 +926,36 @@ void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
                 std::abs(pEvent->position().x() - m_dragStartX) <
                         kClickDragThresholdPx) {
             // Still within the click threshold: keep this a potential
-            // click, do not touch the value yet.
+            // click, do not touch anything yet.
             break;
         }
-        if (!m_hasOverride) {
-            // Dragging the incoming track creates an override, starting
-            // from the neutral value the dimmed preview shows.
+        // Slide the incoming waveform under the cursor; v is derived from
+        // the alignment. The anchor is clamped so the derived v stays
+        // within the storable range.
+        const double buttAnchorWall = m_outgoingTrackZeroWall +
+                m_outroEndSeconds - m_introStartSeconds;
+        m_incomingTrackZeroWall = std::clamp(
+                m_dragStartIncomingZeroWall + deltaSeconds,
+                buttAnchorWall - kMaxTransitionSeconds,
+                buttAnchorWall + kMaxTransitionSeconds);
+        const double value = derivedValueSeconds();
+        if (!m_dragValueChanged || !m_hasOverride || value != m_valueSeconds) {
+            // A fresh grab creates an override (starting from the neutral
+            // value the dimmed preview shows) on the first real move.
             m_hasOverride = true;
-            m_valueSeconds = 0.0;
-            m_dragValueChanged = true;
-            emit valueEdited(m_valueSeconds);
-            update();
-        }
-        // Dragging the incoming track to the right delays it, which shrinks
-        // the overlap (or grows the gap), hence the sign flip.
-        const double value = std::clamp(
-                m_dragStartValueSeconds - deltaSeconds,
-                -kMaxTransitionSeconds,
-                kMaxTransitionSeconds);
-        if (value != m_valueSeconds) {
             m_valueSeconds = value;
-            m_hasOverride = true;
             m_dragValueChanged = true;
             emit valueEdited(m_valueSeconds);
-            update();
         }
+        update();
+        break;
+    }
+    case DragTarget::Pan: {
+        // Panning changes only the view transform, never any data.
+        m_viewLeftWallSeconds = m_dragStartViewLeftWall -
+                (pEvent->position().x() - m_dragStartX) * m_dragSecondsPerPixel;
+        m_userAdjustedView = true;
+        update();
         break;
     }
     default:
@@ -869,15 +984,29 @@ void WTransitionOverlapView::mouseReleaseEvent(QMouseEvent* pEvent) {
         }
         break;
     case DragTarget::OutroEndHandle:
-        if (anchorMoved(m_outroEndSeconds, m_initialOutroEndSeconds)) {
+        if (m_dragValueChanged) {
+            // The outro end enters the derived v, so the cue endpoint and
+            // the new v are committed together.
+            // NOTE: the committed value is persisted by the editor, which
+            // resets the model and re-enters setTracks()/setValue() before
+            // the emit returns. Do not touch drag state afterwards.
+            const double cueSeconds = m_outroEndSeconds;
+            const double value = m_valueSeconds;
             m_initialOutroEndSeconds = m_outroEndSeconds;
-            emit outroEndCommitted(m_outroEndSeconds);
+            emit outroEndCommitted(cueSeconds);
+            emit valueCommitted(value);
         }
         break;
     case DragTarget::IntroStartHandle:
-        if (anchorMoved(m_introStartSeconds, m_initialIntroStartSeconds)) {
+        if (m_dragValueChanged) {
+            // The intro start enters the derived v, so the cue endpoint
+            // and the new v are committed together (see the outro end
+            // case for the re-entrancy note).
+            const double cueSeconds = m_introStartSeconds;
+            const double value = m_valueSeconds;
             m_initialIntroStartSeconds = m_introStartSeconds;
-            emit introStartCommitted(m_introStartSeconds);
+            emit introStartCommitted(cueSeconds);
+            emit valueCommitted(value);
         }
         break;
     case DragTarget::IntroEndHandle:
@@ -897,6 +1026,11 @@ void WTransitionOverlapView::mouseReleaseEvent(QMouseEvent* pEvent) {
             maybeEmitAuditionClick(pEvent);
         }
         break;
+    case DragTarget::Pan:
+        // Panning edits nothing; a movement-free release on pannable
+        // space is a plain click (audition).
+        maybeEmitAuditionClick(pEvent);
+        break;
     default:
         break;
     }
@@ -913,6 +1047,52 @@ void WTransitionOverlapView::maybeEmitAuditionClick(QMouseEvent* pEvent) {
         return;
     }
     emit auditionRequested(xToWallClock(pEvent->position().x()));
+}
+
+void WTransitionOverlapView::wheelEvent(QWheelEvent* pEvent) {
+    if (m_dragTarget != DragTarget::None) {
+        // Rescaling mid-drag would make the dragged item run away from
+        // the cursor (drags freeze their scale at press time).
+        pEvent->accept();
+        return;
+    }
+    const double deltaY = pEvent->angleDelta().y();
+    if (deltaY == 0) {
+        QWidget::wheelEvent(pEvent);
+        return;
+    }
+    // Zoom around the cursor: the wall-clock time under the cursor stays
+    // under the cursor. angleDelta is in 1/8 degree units, one notch step
+    // is 15 degrees = 120 units; trackpads deliver fractional steps.
+    const double factor = std::pow(kZoomStepFactor, deltaY / 120.0);
+    const double x = pEvent->position().x();
+    const double wallAtCursor = xToWallClock(x);
+    m_secondsPerPixel = std::clamp(m_secondsPerPixel / factor,
+            kMinSecondsPerPixel,
+            kMaxSecondsPerPixel);
+    m_viewLeftWallSeconds = wallAtCursor - x * m_secondsPerPixel;
+    m_userAdjustedView = true;
+    pEvent->accept();
+    update();
+}
+
+void WTransitionOverlapView::resizeEvent(QResizeEvent* pEvent) {
+    const int oldWidth = pEvent->oldSize().width();
+    if (width() > 0 && oldWidth != width()) {
+        if (oldWidth > 0) {
+            // Keep the visible wall-clock window across resizes.
+            m_secondsPerPixel = std::clamp(
+                    m_secondsPerPixel * oldWidth / width(),
+                    kMinSecondsPerPixel,
+                    kMaxSecondsPerPixel);
+        } else if (!m_userAdjustedView &&
+                (m_outgoingDurationSeconds > 0 ||
+                        m_incomingDurationSeconds > 0)) {
+            // First layout after tracks were framed at an unknown size.
+            frameTransition();
+        }
+    }
+    QWidget::resizeEvent(pEvent);
 }
 
 void WTransitionOverlapView::leaveEvent(QEvent* pEvent) {
@@ -951,6 +1131,7 @@ WTransitionEditor::WTransitionEditor(QWidget* pParent,
           m_previewPendingLoads(0),
           m_previewHasOutgoing(false),
           m_previewWallStartSeconds(0.0),
+          m_previewViewWallOffsetSeconds(0.0),
           m_previewOutgoingStartSeconds(0.0),
           m_previewOutroStartElapsed(0.0),
           m_previewOutroEndElapsed(0.0),
@@ -1332,8 +1513,10 @@ void WTransitionEditor::slotPreviewClicked() {
 
 void WTransitionEditor::slotAuditionRequested(double wallSeconds) {
     // A click in the view (re)starts the preview from the clicked point,
-    // also while a preview is already playing.
-    startPreviewAt(wallSeconds);
+    // also while a preview is already playing. The click arrives on the
+    // view's wall axis; the preview axis pins t = 0 at the outgoing
+    // track's outro end.
+    startPreviewAt(wallSeconds - m_pView->outroEndWallSeconds());
 }
 
 double WTransitionEditor::previewTransitionValue() const {
@@ -1428,6 +1611,11 @@ void WTransitionEditor::startPreviewAt(double wallStartSeconds) {
     if (!m_pPlayerManager || !m_pIncomingTrack || m_row < 0) {
         return;
     }
+
+    // The playhead is drawn on the view's wall axis, where the outro end
+    // may sit anywhere after dot drags; snapshot the axis offset now. Any
+    // edit that could move it stops the preview.
+    m_previewViewWallOffsetSeconds = m_pView->outroEndWallSeconds();
 
     // Create the preview decks on first use only, so users who never
     // preview do not pay for two extra engine channels.
@@ -1607,7 +1795,8 @@ void WTransitionEditor::beginPreviewPlayback() {
 
     m_previewClock.start();
     m_pPreviewTimer->start();
-    m_pView->setPlayheadWallSeconds(m_previewWallStartSeconds);
+    m_pView->setPlayheadWallSeconds(
+            m_previewViewWallOffsetSeconds + m_previewWallStartSeconds);
 }
 
 void WTransitionEditor::slotPreviewTick() {
@@ -1615,7 +1804,8 @@ void WTransitionEditor::slotPreviewTick() {
         return;
     }
     const double elapsed = m_previewClock.elapsed() / 1000.0;
-    m_pView->setPlayheadWallSeconds(m_previewWallStartSeconds + elapsed);
+    m_pView->setPlayheadWallSeconds(m_previewViewWallOffsetSeconds +
+            m_previewWallStartSeconds + elapsed);
     const PreviewDeckControls& out = m_previewDeckControls[0];
     const PreviewDeckControls& in = m_previewDeckControls[1];
 

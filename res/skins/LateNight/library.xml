@@ -20,9 +20,9 @@
           <Splitter>
             <ObjectName>LibrarySplitter</ObjectName>
             <SizePolicy>me,me</SizePolicy>
-            <SplitSizes>1,10,4</SplitSizes>
+            <SplitSizes>1,10</SplitSizes>
             <SplitSizesConfigKey>[Skin],librarySidebar_splitsize</SplitSizesConfigKey>
-            <Collapsible>1,0,0</Collapsible>
+            <Collapsible>1,0</Collapsible>
             <Children>
 
               <WidgetGroup>
@@ -115,19 +115,6 @@
                      other colors are the defaults. -->
                 <SignalColor><Variable name="SignalColor_12"/></SignalColor>
               </Library>
-
-              <!-- Auto DJ queue side panel -->
-              <WidgetGroup>
-                <ObjectName>AutoDJQueueContainer</ObjectName>
-                <Layout>vertical</Layout>
-                <SizePolicy>min,me</SizePolicy>
-                <MinimumSize>100,</MinimumSize>
-                <Children>
-                  <AutoDJQueue>
-                    <SizePolicy>me,me</SizePolicy>
-                  </AutoDJQueue>
-                </Children>
-              </WidgetGroup><!-- AutoDJQueueContainer -->
 
             </Children>
           </Splitter><!-- LibrarySplitter -->

@@ -439,131 +439,157 @@
 
         <Template src="skins:LateNight/toolbar.xml"/>
 
-        <!-- regular/maximized library  |  skin settings menu -->
-        <WidgetGroup>
-          <Layout>horizontal</Layout>
+        <!-- Main content (decks, racks, library) | full-height Auto DJ queue -->
+        <Splitter>
+          <ObjectName>AutoDJQueueSplitter</ObjectName>
+          <Orientation>horizontal</Orientation>
           <SizePolicy>me,me</SizePolicy>
+          <SplitSizes>10,2</SplitSizes>
+          <SplitSizesConfigKey>[Skin],autodjqueue_splitsize</SplitSizesConfigKey>
+          <Collapsible>0,1</Collapsible>
           <Children>
 
-            <!-- regular or maximized library -->
-            <WidgetStack currentpage="[Skin],show_maximized_library">
+            <!-- regular/maximized library  |  skin settings menu -->
+            <WidgetGroup>
+              <Layout>horizontal</Layout>
+              <SizePolicy>me,me</SizePolicy>
               <Children>
 
-                <!-- Waveforms, Decks, Effects... /  Library
-                This view needs to be set up first because it instantiates
-                the mini deck Singletons we need in maximized library view. -->
-                <Splitter>
-                  <ObjectName>WaveformSplitter</ObjectName>
-                  <Orientation>vertical</Orientation>
-                  <SizePolicy>me,min</SizePolicy>
-                  <SplitSizes>100,550</SplitSizes>
-                  <SplitSizesConfigKey>[Skin],stackedWaveforms_splitSize</SplitSizesConfigKey>
-                  <Collapsible>0,0</Collapsible>
+                <!-- regular or maximized library -->
+                <WidgetStack currentpage="[Skin],show_maximized_library">
                   <Children>
 
-                    <WidgetGroup>
-                      <Layout>vertical</Layout>
-                      <SizePolicy>me,me</SizePolicy>
+                    <!-- Waveforms, Decks, Effects... /  Library
+                    This view needs to be set up first because it instantiates
+                    the mini deck Singletons we need in maximized library view. -->
+                    <Splitter>
+                      <ObjectName>WaveformSplitter</ObjectName>
+                      <Orientation>vertical</Orientation>
+                      <SizePolicy>me,min</SizePolicy>
+                      <SplitSizes>100,550</SplitSizes>
+                      <SplitSizesConfigKey>[Skin],stackedWaveforms_splitSize</SplitSizesConfigKey>
+                      <Collapsible>0,0</Collapsible>
                       <Children>
-                        <Template src="skins:LateNight/waveforms_container.xml"/>
-                      </Children>
-                      <Connection>
-                        <ConfigKey persist="true">[Skin],show_waveforms</ConfigKey>
-                        <BindProperty>visible</BindProperty>
-                      </Connection>
-                    </WidgetGroup>
-
-                    <WidgetGroup>
-                      <ObjectName>DecksMixerContainer</ObjectName>
-                      <Layout>vertical</Layout>
-                      <SizePolicy>me,me</SizePolicy>
-                      <Children>
-                        <WidgetGroup><!-- Top spacer when waveforms are hidden -->
-                          <ObjectName>ToolbarDeckSpacer</ObjectName>
-                          <Connection>
-                            <ConfigKey persist="true">[Skin],show_waveforms</ConfigKey>
-                            <Transform><Not/></Transform>
-                            <BindProperty>visible</BindProperty>
-                          </Connection>
-                        </WidgetGroup><!-- ToolbarDeckSpacer -->
 
                         <WidgetGroup>
-                          <Layout>horizontal</Layout>
-                          <SizePolicy>me,max</SizePolicy>
+                          <Layout>vertical</Layout>
+                          <SizePolicy>me,me</SizePolicy>
                           <Children>
-                            <Template src="skins:LateNight/decks/decks_left.xml"/>
-                            <Template src="skins:LateNight/mixer.xml"/>
-                            <Template src="skins:LateNight/decks/decks_right.xml"/>
+                            <Template src="skins:LateNight/waveforms_container.xml"/>
+                          </Children>
+                          <Connection>
+                            <ConfigKey persist="true">[Skin],show_waveforms</ConfigKey>
+                            <BindProperty>visible</BindProperty>
+                          </Connection>
+                        </WidgetGroup>
+
+                        <WidgetGroup>
+                          <ObjectName>DecksMixerContainer</ObjectName>
+                          <Layout>vertical</Layout>
+                          <SizePolicy>me,me</SizePolicy>
+                          <Children>
+                            <WidgetGroup><!-- Top spacer when waveforms are hidden -->
+                              <ObjectName>ToolbarDeckSpacer</ObjectName>
+                              <Connection>
+                                <ConfigKey persist="true">[Skin],show_waveforms</ConfigKey>
+                                <Transform><Not/></Transform>
+                                <BindProperty>visible</BindProperty>
+                              </Connection>
+                            </WidgetGroup><!-- ToolbarDeckSpacer -->
+
+                            <WidgetGroup>
+                              <Layout>horizontal</Layout>
+                              <SizePolicy>me,max</SizePolicy>
+                              <Children>
+                                <Template src="skins:LateNight/decks/decks_left.xml"/>
+                                <Template src="skins:LateNight/mixer.xml"/>
+                                <Template src="skins:LateNight/decks/decks_right.xml"/>
+                              </Children>
+                            </WidgetGroup>
+
+                            <Template src="skins:LateNight/fx_rack.xml"/>
+
+                            <!-- Auto DJ transition editor panel, stacked with the
+                                 other racks. Toggled by the TRANSITION toolbar
+                                 button via [Skin],show_transition_editor. -->
+                            <WidgetGroup>
+                              <ObjectName>TransitionEditorRack</ObjectName>
+                              <Layout>horizontal</Layout>
+                              <SizePolicy>me,max</SizePolicy>
+                              <Children>
+                                <!-- The editor prefers its sizeHint height
+                                     (160) but may shrink to 130 when vertical
+                                     space is tight, so its bottom control row
+                                     is never clipped away. -->
+                                <TransitionEditor>
+                                  <Size>100me,130p</Size>
+                                </TransitionEditor>
+                              </Children>
+                              <Connection>
+                                <ConfigKey>[Skin],show_transition_editor</ConfigKey>
+                                <BindProperty>visible</BindProperty>
+                              </Connection>
+                            </WidgetGroup><!-- TransitionEditorRack -->
+                            <Template src="skins:LateNight/samplers_rack.xml"/>
+                            <Template src="skins:LateNight/mic_aux_rack.xml"/>
+
+                            <SingletonContainer>
+                              <ObjectName>LibrarySingleton</ObjectName>
+                            </SingletonContainer>
                           </Children>
                         </WidgetGroup>
 
-                        <Template src="skins:LateNight/fx_rack.xml"/>
+                      </Children>
+                    </Splitter>
+                    <!-- Decks, Effects, Samplers, Mic/Aux, Library -->
 
-                        <!-- Auto DJ transition editor panel, stacked with the
-                             other racks. Toggled by the TRANSITION toolbar
-                             button via [Skin],show_transition_editor. -->
+                    <!-- Maximized Library & mini decks only -->
+                    <WidgetGroup trigger="[Skin],show_maximized_library" on_hide_select="0">
+                      <Layout>vertical</Layout>
+                      <SizePolicy>me,me</SizePolicy>
+                      <Children>
+
                         <WidgetGroup>
-                          <ObjectName>TransitionEditorRack</ObjectName>
                           <Layout>horizontal</Layout>
                           <SizePolicy>me,max</SizePolicy>
                           <Children>
-                            <!-- The editor prefers its sizeHint height
-                                 (160) but may shrink to 130 when vertical
-                                 space is tight, so its bottom control row
-                                 is never clipped away. -->
-                            <TransitionEditor>
-                              <Size>100me,130p</Size>
-                            </TransitionEditor>
+                            <Template src="skins:LateNight/decks/decks_left_mini.xml"/>
+                            <Template src="skins:LateNight/decks/decks_right_mini.xml"/>
                           </Children>
                           <Connection>
-                            <ConfigKey>[Skin],show_transition_editor</ConfigKey>
+                            <ConfigKey persist="true">[LateNight],max_lib_show_decks</ConfigKey>
                             <BindProperty>visible</BindProperty>
                           </Connection>
-                        </WidgetGroup><!-- TransitionEditorRack -->
-                        <Template src="skins:LateNight/samplers_rack.xml"/>
-                        <Template src="skins:LateNight/mic_aux_rack.xml"/>
+                        </WidgetGroup>
 
                         <SingletonContainer>
                           <ObjectName>LibrarySingleton</ObjectName>
                         </SingletonContainer>
                       </Children>
-                    </WidgetGroup>
+                    </WidgetGroup><!-- Maximized Library & mini decks only -->
 
                   </Children>
-                </Splitter>
-                <!-- Decks, Effects, Samplers, Mic/Aux, Library -->
-
-                <!-- Maximized Library & mini decks only -->
-                <WidgetGroup trigger="[Skin],show_maximized_library" on_hide_select="0">
-                  <Layout>vertical</Layout>
-                  <SizePolicy>me,me</SizePolicy>
-                  <Children>
-
-                    <WidgetGroup>
-                      <Layout>horizontal</Layout>
-                      <SizePolicy>me,max</SizePolicy>
-                      <Children>
-                        <Template src="skins:LateNight/decks/decks_left_mini.xml"/>
-                        <Template src="skins:LateNight/decks/decks_right_mini.xml"/>
-                      </Children>
-                      <Connection>
-                        <ConfigKey persist="true">[LateNight],max_lib_show_decks</ConfigKey>
-                        <BindProperty>visible</BindProperty>
-                      </Connection>
-                    </WidgetGroup>
-
-                    <SingletonContainer>
-                      <ObjectName>LibrarySingleton</ObjectName>
-                    </SingletonContainer>
-                  </Children>
-                </WidgetGroup><!-- Maximized Library & mini decks only -->
+                </WidgetStack>
+                <Template src="skins:LateNight/skin_settings.xml"/>
 
               </Children>
-            </WidgetStack>
-            <Template src="skins:LateNight/skin_settings.xml"/>
+            </WidgetGroup><!-- regular/maximized library + skin settings menu -->
+
+            <!-- Auto DJ queue side panel -->
+            <WidgetGroup>
+              <ObjectName>AutoDJQueueContainer</ObjectName>
+              <Layout>vertical</Layout>
+              <SizePolicy>min,me</SizePolicy>
+              <MinimumSize>180,</MinimumSize>
+              <Children>
+                <AutoDJQueue>
+                  <SizePolicy>me,me</SizePolicy>
+                </AutoDJQueue>
+              </Children>
+            </WidgetGroup><!-- AutoDJQueueContainer -->
 
           </Children>
-        </WidgetGroup><!-- regular/maximized library + skin settings menu -->
+        </Splitter><!-- AutoDJQueueSplitter -->
 
       </Children>
     </WidgetGroup>
