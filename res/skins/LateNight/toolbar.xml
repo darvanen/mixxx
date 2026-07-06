@@ -62,6 +62,15 @@
           </Template>
 
           <Template src="skins:LateNight/controls/button_2state_persist.xml">
+            <SetVariable name="TooltipId">show_transition_editor</SetVariable>
+            <SetVariable name="ObjectName">GuiToggleButton</SetVariable>
+            <SetVariable name="Size">80f,20f</SetVariable>
+            <SetVariable name="state_0_text">TRANSITION</SetVariable>
+            <SetVariable name="state_1_text">TRANSITION</SetVariable>
+            <SetVariable name="ConfigKey">[Skin],show_transition_editor</SetVariable>
+          </Template>
+
+          <Template src="skins:LateNight/controls/button_2state_persist.xml">
             <SetVariable name="TooltipId">show_samplers</SetVariable>
             <SetVariable name="ObjectName">GuiToggleButton</SetVariable>
             <SetVariable name="Size">71f,20f</SetVariable>

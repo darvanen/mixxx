@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "library/trackset/tracksettablemodel.h"
 #include "util/duration.h"
 
@@ -37,6 +39,19 @@ class PlaylistTableModel final : public TrackSetTableModel {
 
     /// Get the total duration of all tracks referenced by the given model indices
     mixxx::Duration getTotalDuration(const QModelIndexList& indices);
+
+    /// Returns the per-entry Auto DJ transition time (in seconds, signed like
+    /// the global transition time: positive = crossfade overlap, negative =
+    /// gap) stored for the given model row, or std::nullopt if the entry has
+    /// no override (PlaylistTracks.transition_time is NULL).
+    std::optional<double> getTransitionTimeForRow(int row) const;
+
+    /// Persist the per-entry Auto DJ transition time for the entry shown at the
+    /// given model row. std::nullopt clears the override (revert to the
+    /// global transition time). Called by TransitionDelegate, because the
+    /// model's setData()/setTrackValueForColumn() path is sealed (final) and
+    /// only knows how to write track properties, not PlaylistTracks columns.
+    void setTransitionTimeForRow(int row, std::optional<double> seconds);
     const QList<int> getSelectedPositions(const QModelIndexList& indices) const override;
 
     Capabilities getCapabilities() const final;

@@ -2,7 +2,10 @@
 
 #include <QObject>
 #include <QString>
+#include <QTimer>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "audio/frame.h"
@@ -29,11 +32,31 @@ class DeckAttributes : public QObject {
     virtual ~DeckAttributes();
 
     bool isLeft() const {
-        return m_orientation.get() == static_cast<double>(EngineChannel::LEFT);
+        // While envelope transitions hold the deck at center orientation the
+        // logical side is the saved one; legacy mode never sets it.
+        return savedOrientation.value_or(m_orientation.get()) ==
+                static_cast<double>(EngineChannel::LEFT);
     }
 
     bool isRight() const {
-        return m_orientation.get() == static_cast<double>(EngineChannel::RIGHT);
+        return savedOrientation.value_or(m_orientation.get()) ==
+                static_cast<double>(EngineChannel::RIGHT);
+    }
+
+    double orientation() const {
+        return m_orientation.get();
+    }
+
+    void setOrientation(double value) {
+        m_orientation.set(value);
+    }
+
+    double channelVolume() const {
+        return m_volume.get();
+    }
+
+    void setChannelVolume(double value) {
+        m_volume.set(value);
     }
 
     bool isPlaying() const {
@@ -124,11 +147,33 @@ class DeckAttributes : public QObject {
     double startPos;     // Set in toDeck nature
     double fadeBeginPos; // set in fromDeck nature
     double fadeEndPos;   // set in fromDeck nature
+    // Per-entry Auto DJ transition time (signed like the global transition
+    // time) captured from the queue entry when this deck's track was taken
+    // from the top of the queue; nullopt = no override, use the global time.
+    std::optional<double> transitionTimeOverride;
+    // Envelope transition plan, all in track seconds (envelope mode only).
+    double fadeOutStartSec; // fromDeck: volume 1 before, ramps down from here
+    double fadeOutEndSec;   // fromDeck: volume 0 here, the deck stops
+    double fadeInStartSec;  // toDeck: volume 0 before, ramps up from here
+    double fadeInEndSec;    // toDeck: volume 1 from here on
+    double spacingSec;      // toDeck: spacing v (>0 overlap, 0 butt, <0 gap)
+    // Orientation saved while envelope mode holds the deck at center;
+    // nullopt whenever Auto DJ is disabled or in legacy crossfader mode.
+    std::optional<double> savedOrientation;
     bool isFromDeck;
     bool loading; // The data is inconsistent during loading a deck
 
+    void resetEnvelopeRamps() {
+        fadeOutStartSec = std::numeric_limits<double>::max();
+        fadeOutEndSec = std::numeric_limits<double>::max();
+        fadeInStartSec = 0.0;
+        fadeInEndSec = 0.0;
+        spacingSec = 0.0;
+    }
+
   private:
     ControlProxy m_orientation;
+    ControlProxy m_volume;
     ControlProxy m_playPos;
     ControlProxy m_play;
     ControlProxy m_repeat;
@@ -253,6 +298,10 @@ class AutoDJProcessor : public QObject {
         emit autoDJStateChanged(state);
     }
 
+    // Starts the deck waiting for the end of a negative-spacing silence gap
+    // (envelope mode). Protected so tests can invoke the timeout directly.
+    void gapTimerExpired();
+
   private:
     // Gets or sets the crossfader position while normalizing it so that -1 is
     // all the way mixed to the left side and 1 is all the way mixed to the
@@ -273,7 +322,7 @@ class AutoDJProcessor : public QObject {
     double framePositionToSeconds(mixxx::audio::FramePos position, DeckAttributes* pDeck);
 
     TrackPointer getNextTrackFromQueue();
-    bool loadNextTrackFromQueue(const DeckAttributes& pDeck, bool play = false);
+    bool loadNextTrackFromQueue(DeckAttributes& deck, bool play = false);
     void calculateTransition(DeckAttributes* pFromDeck,
             DeckAttributes* pToDeck,
             bool seekToStartPoint);
@@ -282,7 +331,13 @@ class AutoDJProcessor : public QObject {
             DeckAttributes* pToDeck,
             double fromDeckSecond,
             double fadeEndSecond,
-            double toDeckStartSecond);
+            double toDeckStartSecond,
+            double transitionTime);
+    // Envelope mode: set the deck's channel volume from its fade-out ramp
+    // (fromDeck) or fade-in ramp (toDeck) at the given play position.
+    void updateEnvelopeVolume(DeckAttributes* pDeck, double playPosition);
+    void startGapTimer(DeckAttributes* pDeck, double gapSeconds);
+    void cancelGapTimer();
     DeckAttributes* getLeftDeck();
     DeckAttributes* getRightDeck();
     DeckAttributes* getOtherDeck(const DeckAttributes* pThisDeck);
@@ -304,6 +359,13 @@ class AutoDJProcessor : public QObject {
     double m_transitionTime; // the desired value set by the user
     TransitionMode m_transitionMode;
     bool m_crossfaderStartCenter;
+    // When true (the default) transitions are driven by per-deck volume
+    // envelopes instead of the crossfader.
+    bool m_envelopeTransitions;
+    // Single-shot timer that delays the start of the incoming deck by |v|
+    // seconds for negative-spacing (silence gap) envelope transitions.
+    QTimer m_gapTimer;
+    DeckAttributes* m_pGapTimerDeck;
 
     PlayerManagerInterface* m_pPlayerManager;
     std::vector<std::unique_ptr<DeckAttributes>> m_decks;

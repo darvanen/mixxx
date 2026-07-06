@@ -27,6 +27,7 @@ class KeyboardEventFilter;
 class MixxxLibraryFeature;
 class PlayerManager;
 class PlaylistFeature;
+class PlaylistTableModel;
 class RecordingManager;
 class SidebarModel;
 class TrackCollectionManager;
@@ -76,6 +77,10 @@ class Library: public QObject {
 
     /// Needed for exposing models to QML
     LibraryTableModel* trackTableModel() const;
+
+    /// The Auto DJ queue model owned by the AutoDJProcessor,
+    /// or nullptr if the Auto DJ feature is not available.
+    PlaylistTableModel* autoDJTableModel() const;
 
     bool isTrackIdInCurrentLibraryView(const TrackId& trackId);
 

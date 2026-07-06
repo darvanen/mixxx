@@ -55,12 +55,15 @@ class FakeDeck : public BaseTrackPlayer {
               introEndPos(ConfigKey(group, "intro_end_position")),
               outroStartPos(ConfigKey(group, "outro_start_position")),
               outroEndPos(ConfigKey(group, "outro_end_position")),
-              orientation(ConfigKey(group, "orientation")) {
+              orientation(ConfigKey(group, "orientation")),
+              volume(ConfigKey(group, "volume")) {
         play.setButtonMode(mixxx::control::ButtonMode::Toggle);
         repeat.setButtonMode(mixxx::control::ButtonMode::Toggle);
         outroStartPos.set(Cue::kNoPosition);
         outroEndPos.set(Cue::kNoPosition);
         orientation.set(orient);
+        // The engine creates the channel volume control at full volume.
+        volume.set(1.0);
     }
 
     void fakeTrackLoadedEvent(TrackPointer pTrack) {
@@ -126,6 +129,7 @@ class FakeDeck : public BaseTrackPlayer {
     ControlObject outroStartPos;
     ControlObject outroEndPos;
     ControlObject orientation;
+    ControlPotmeter volume;
 };
 
 class MockPlayerManager : public PlayerManagerInterface {
@@ -179,6 +183,11 @@ class MockAutoDJProcessor : public AutoDJProcessor {
 
     MOCK_METHOD3(emitLoadTrackToPlayer, void(TrackPointer, const QString&, bool));
     MOCK_METHOD1(emitAutoDJStateChanged, void(AutoDJProcessor::AutoDJState));
+
+    // Fire the silence-gap timeout without waiting for the real timer.
+    void triggerGapTimer() {
+        gapTimerExpired();
+    }
 };
 
 class AutoDJProcessorTest : public LibraryTest {
@@ -227,6 +236,10 @@ class AutoDJProcessorTest : public LibraryTest {
         EXPECT_CALL(*pPlayerManager, getDeckBase(1)).Times(1);
         EXPECT_CALL(*pPlayerManager, getDeckBase(2)).Times(1);
         EXPECT_CALL(*pPlayerManager, getDeckBase(3)).Times(1);
+
+        // The tests in this fixture cover the legacy crossfader-driven
+        // transitions; envelope mode has its own fixture below.
+        config()->setValue(ConfigKey("[Auto DJ]", "EnvelopeTransitions"), false);
 
         pProcessor.reset(new MockAutoDJProcessor(nullptr,
                 config(),
@@ -1895,4 +1908,225 @@ TEST_F(AutoDJProcessorTest, TrackZeroLength) {
     // Expect that the track is rejected an a new one is loaded
     // Signal that the request to load pTrack succeeded.
     deck1.fakeTrackLoadedEvent(pTrack);
+}
+
+class AutoDJProcessorEnvelopeTest : public AutoDJProcessorTest {
+  protected:
+    AutoDJProcessorEnvelopeTest() {
+        // The base fixture constructs the processor with envelope transitions
+        // disabled for the legacy tests; recreate it with the flag on.
+        config()->setValue(ConfigKey("[Auto DJ]", "EnvelopeTransitions"), true);
+
+        EXPECT_CALL(*pPlayerManager, getDeckBase(0)).Times(1);
+        EXPECT_CALL(*pPlayerManager, getDeckBase(1)).Times(1);
+        EXPECT_CALL(*pPlayerManager, getDeckBase(2)).Times(1);
+        EXPECT_CALL(*pPlayerManager, getDeckBase(3)).Times(1);
+
+        // We need to call reset *before* constructing a new MockAutoDJProcessor,
+        // because otherwise the new object will try to create COs that already
+        // exist because they were created by the previous instance.
+        pProcessor.reset();
+        pProcessor.reset(new MockAutoDJProcessor(nullptr,
+                config(),
+                pPlayerManager.data(),
+                trackCollectionManager(),
+                m_iAutoDJPlaylistId));
+    }
+};
+
+TEST_F(AutoDJProcessorEnvelopeTest, EnvelopeOverlapTransition) {
+    TrackId testId = addTrackToCollection(kTrackLocationTest);
+    ASSERT_TRUE(testId.isValid());
+
+    // Park the crossfader at an arbitrary position; envelope mode must never
+    // move it.
+    mixer.crossfader.set(0.25);
+
+    // Pretend a 100 second track is playing on deck 1.
+    TrackPointer pTrack = newTestTrack();
+    pTrack->setDuration(100);
+    deck1.slotLoadTrack(pTrack,
+#ifdef __STEM__
+            mixxx::StemChannelSelection(),
+#endif
+            true);
+    deck1.fakeTrackLoadedEvent(pTrack);
+
+    PlaylistTableModel* pAutoDJTableModel = pProcessor->getTableModel();
+    pAutoDJTableModel->appendTrack(testId);
+    pAutoDJTableModel->appendTrack(testId);
+
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_IDLE));
+    EXPECT_CALL(*pProcessor, emitLoadTrackToPlayer(_, QString("[Channel2]"), false));
+
+    AutoDJProcessor::AutoDJError err = pProcessor->toggleAutoDJ(true);
+    EXPECT_EQ(AutoDJProcessor::ADJ_OK, err);
+    EXPECT_EQ(AutoDJProcessor::ADJ_IDLE, pProcessor->getState());
+
+    // Both Auto DJ decks are taken off the crossfader and the crossfader is
+    // left where the user parked it.
+    EXPECT_DOUBLE_EQ(static_cast<double>(EngineChannel::CENTER), deck1.orientation.get());
+    EXPECT_DOUBLE_EQ(static_cast<double>(EngineChannel::CENTER), deck2.orientation.get());
+    EXPECT_DOUBLE_EQ(0.25, mixer.crossfader.get());
+
+    // Pretend the track load succeeds.
+    deck2.slotLoadTrack(pTrack,
+#ifdef __STEM__
+            mixxx::StemChannelSelection(),
+#endif
+            false);
+
+    // Outro of the outgoing track: 80 s .. 90 s. Intro of the incoming track:
+    // 10 s .. 20 s. Spacing v is the default transition time (10 s), so the
+    // incoming deck starts at outro end - v = 80 s.
+    const double kSamplesPerSecond = kChannelCount * pTrack->getSampleRate();
+    deck1.outroStartPos.set(80 * kSamplesPerSecond);
+    deck1.outroEndPos.set(90 * kSamplesPerSecond);
+    deck2.introStartPos.set(10 * kSamplesPerSecond);
+    deck2.introEndPos.set(20 * kSamplesPerSecond);
+
+    deck2.fakeTrackLoadedEvent(pTrack);
+
+    // The incoming track is seeked to its intro start and held silent.
+    EXPECT_DOUBLE_EQ(0.1, deck2.playposition.get());
+    EXPECT_NEAR(0.0, deck2.volume.get(), 1e-9);
+
+    // Mid-track the outgoing deck sits at full volume.
+    deck1.playposition.set(0.5);
+    EXPECT_EQ(AutoDJProcessor::ADJ_IDLE, pProcessor->getState());
+    EXPECT_NEAR(1.0, deck1.volume.get(), 1e-9);
+
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_LEFT_FADING));
+
+    // Reaching outro start (also the spacing point) enters FADING and starts
+    // the incoming deck at its intro start.
+    deck1.playposition.set(0.8);
+    EXPECT_EQ(AutoDJProcessor::ADJ_LEFT_FADING, pProcessor->getState());
+    EXPECT_DOUBLE_EQ(1.0, deck2.play.get());
+    EXPECT_DOUBLE_EQ(0.1, deck2.playposition.get());
+    EXPECT_NEAR(1.0, deck1.volume.get(), 1e-9);
+
+    // Halfway through the outro the outgoing deck is at half volume.
+    deck1.playposition.set(0.85);
+    EXPECT_NEAR(0.5, deck1.volume.get(), 1e-9);
+
+    // The incoming deck ramps up along its own intro.
+    deck2.playposition.set(0.15);
+    EXPECT_NEAR(0.5, deck2.volume.get(), 1e-9);
+
+    // The crossfader has not moved.
+    EXPECT_DOUBLE_EQ(0.25, mixer.crossfader.get());
+
+    // At the outro end the outgoing deck is silent and stopped.
+    deck1.playposition.set(0.9);
+    EXPECT_NEAR(0.0, deck1.volume.get(), 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, deck1.play.get());
+
+    // The next position update of the incoming deck completes the transition
+    // and requests the next track for deck 1.
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_IDLE));
+    EXPECT_CALL(*pProcessor, emitLoadTrackToPlayer(_, QString("[Channel1]"), false));
+
+    deck2.playposition.set(0.2);
+    EXPECT_EQ(AutoDJProcessor::ADJ_IDLE, pProcessor->getState());
+    EXPECT_NEAR(1.0, deck2.volume.get(), 1e-9);
+    EXPECT_DOUBLE_EQ(0.25, mixer.crossfader.get());
+}
+
+TEST_F(AutoDJProcessorEnvelopeTest, EnvelopeNegativeSpacingGap) {
+    TrackId testId = addTrackToCollection(kTrackLocationTest);
+    ASSERT_TRUE(testId.isValid());
+
+    mixer.crossfader.set(-0.5);
+
+    // A negative spacing of 4 seconds: the incoming track starts 4 seconds of
+    // real silence after the outgoing track's outro end.
+    pProcessor->setTransitionTime(-4);
+
+    // Pretend a 100 second track is playing on deck 1.
+    TrackPointer pTrack = newTestTrack();
+    pTrack->setDuration(100);
+    deck1.slotLoadTrack(pTrack,
+#ifdef __STEM__
+            mixxx::StemChannelSelection(),
+#endif
+            true);
+    deck1.fakeTrackLoadedEvent(pTrack);
+
+    PlaylistTableModel* pAutoDJTableModel = pProcessor->getTableModel();
+    pAutoDJTableModel->appendTrack(testId);
+    pAutoDJTableModel->appendTrack(testId);
+
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_IDLE));
+    EXPECT_CALL(*pProcessor, emitLoadTrackToPlayer(_, QString("[Channel2]"), false));
+
+    AutoDJProcessor::AutoDJError err = pProcessor->toggleAutoDJ(true);
+    EXPECT_EQ(AutoDJProcessor::ADJ_OK, err);
+    EXPECT_EQ(AutoDJProcessor::ADJ_IDLE, pProcessor->getState());
+
+    // Pretend the track load succeeds.
+    deck2.slotLoadTrack(pTrack,
+#ifdef __STEM__
+            mixxx::StemChannelSelection(),
+#endif
+            false);
+
+    const double kSamplesPerSecond = kChannelCount * pTrack->getSampleRate();
+    deck1.outroStartPos.set(80 * kSamplesPerSecond);
+    deck1.outroEndPos.set(90 * kSamplesPerSecond);
+    deck2.introStartPos.set(10 * kSamplesPerSecond);
+    deck2.introEndPos.set(20 * kSamplesPerSecond);
+
+    deck2.fakeTrackLoadedEvent(pTrack);
+
+    // The incoming track is seeked exactly to its intro start (no pre-seek
+    // into silence) and held silent.
+    EXPECT_DOUBLE_EQ(0.1, deck2.playposition.get());
+    EXPECT_NEAR(0.0, deck2.volume.get(), 1e-9);
+
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_LEFT_FADING));
+
+    // Passing the outro start enters FADING; the incoming deck must NOT start
+    // during the fade-out for a negative spacing.
+    deck1.playposition.set(0.85);
+    EXPECT_EQ(AutoDJProcessor::ADJ_LEFT_FADING, pProcessor->getState());
+    EXPECT_NEAR(0.5, deck1.volume.get(), 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, deck2.play.get());
+
+    // At the outro end the outgoing deck stops and the incoming deck is still
+    // waiting for the gap timer.
+    deck1.playposition.set(0.9);
+    EXPECT_NEAR(0.0, deck1.volume.get(), 1e-9);
+    EXPECT_DOUBLE_EQ(0.0, deck1.play.get());
+    EXPECT_DOUBLE_EQ(0.0, deck2.play.get());
+    EXPECT_EQ(AutoDJProcessor::ADJ_LEFT_FADING, pProcessor->getState());
+
+    // Fire the gap timer directly instead of waiting |v| seconds of wall
+    // clock; the incoming deck starts from its intro start.
+    pProcessor->triggerGapTimer();
+    EXPECT_DOUBLE_EQ(1.0, deck2.play.get());
+    EXPECT_DOUBLE_EQ(0.1, deck2.playposition.get());
+
+    // The first position updates of the incoming deck complete the transition
+    // and ramp its volume up along the intro.
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_IDLE));
+    EXPECT_CALL(*pProcessor, emitLoadTrackToPlayer(_, QString("[Channel1]"), false));
+
+    deck2.playposition.set(0.12);
+    EXPECT_EQ(AutoDJProcessor::ADJ_IDLE, pProcessor->getState());
+    EXPECT_NEAR(0.2, deck2.volume.get(), 1e-9);
+
+    deck2.playposition.set(0.2);
+    EXPECT_NEAR(1.0, deck2.volume.get(), 1e-9);
+
+    // The crossfader was never moved.
+    EXPECT_DOUBLE_EQ(-0.5, mixer.crossfader.get());
+
+    // Disabling Auto DJ restores the saved orientations and full volume.
+    EXPECT_CALL(*pProcessor, emitAutoDJStateChanged(AutoDJProcessor::ADJ_DISABLED));
+    pProcessor->toggleAutoDJ(false);
+    EXPECT_DOUBLE_EQ(static_cast<double>(EngineChannel::LEFT), deck1.orientation.get());
+    EXPECT_DOUBLE_EQ(static_cast<double>(EngineChannel::RIGHT), deck2.orientation.get());
+    EXPECT_DOUBLE_EQ(1.0, deck1.volume.get());
+    EXPECT_DOUBLE_EQ(1.0, deck2.volume.get());
 }

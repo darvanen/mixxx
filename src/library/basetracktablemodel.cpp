@@ -18,6 +18,7 @@
 #include "library/tabledelegates/keydelegate.h"
 #include "library/tabledelegates/locationdelegate.h"
 #include "library/tabledelegates/multilineeditdelegate.h"
+#include "library/tabledelegates/transitiondelegate.h"
 #include "library/tabledelegates/overviewdelegate.h"
 #include "library/tabledelegates/previewbuttondelegate.h"
 #include "library/tabledelegates/stardelegate.h"
@@ -372,6 +373,8 @@ QAbstractItemDelegate* BaseTrackTableModel::delegateForColumn(
         return new PreviewButtonDelegate(pTableView, index);
     } else if (index == fieldIndex(ColumnCache::COLUMN_LIBRARYTABLE_COMMENT)) {
         return new MultiLineEditDelegate(pTableView);
+    } else if (index == fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_TRANSITIONTIME)) {
+        return new TransitionDelegate(pTableView);
     } else if (index == fieldIndex(ColumnCache::COLUMN_TRACKLOCATIONSTABLE_LOCATION)) {
         return new LocationDelegate(pTableView);
     } else if (index == fieldIndex(ColumnCache::COLUMN_LIBRARYTABLE_COLOR)) {

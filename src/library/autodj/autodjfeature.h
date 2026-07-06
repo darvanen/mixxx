@@ -15,6 +15,7 @@
 class DlgAutoDJ;
 class Library;
 class PlayerManagerInterface;
+class PlaylistTableModel;
 class TrackCollection;
 class AutoDJProcessor;
 class WLibrarySidebar;
@@ -48,6 +49,10 @@ class AutoDJFeature : public LibraryFeature {
     bool hasTrackTable() override {
         return true;
     }
+
+    /// The Auto DJ queue model owned by the AutoDJProcessor,
+    /// or nullptr if the processor is not available.
+    PlaylistTableModel* getTableModel() const;
 
   public slots:
     void activate() override;

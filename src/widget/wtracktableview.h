@@ -82,6 +82,15 @@ class WTrackTableView : public WLibraryTableView {
         return m_backgroundColorOpacity;
     }
 
+    /// The drag-and-drop source identifier carried in outgoing drags and
+    /// checked on incoming ones. Two coexisting track tables (e.g. the main
+    /// library and the Auto DJ queue panel) need distinct identifiers,
+    /// because drops whose source identifier matches the receiver's are
+    /// rejected as self-drops (see DragAndDropHelper).
+    void setSourceIdentifier(const QString& sourceIdentifier) {
+        m_sourceIdentifier = sourceIdentifier;
+    }
+
     // Color for the table items' focus border. Default: white
     // Used by table delegates.
     static constexpr QColor kDefaultFocusBorderColor = QColor(0xff, 0xff, 0xff);
@@ -199,6 +208,7 @@ class WTrackTableView : public WLibraryTableView {
     parented_ptr<WTrackMenu> m_pTrackMenu;
 
     const double m_backgroundColorOpacity;
+    QString m_sourceIdentifier;
     QColor m_focusBorderColor;
     QColor m_trackPlayedColor;
     QColor m_trackMissingColor;

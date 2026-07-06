@@ -1482,6 +1482,7 @@ add_library(
   src/library/tabledelegates/stardelegate.cpp
   src/library/tabledelegates/stareditor.cpp
   src/library/tabledelegates/tableitemdelegate.cpp
+  src/library/tabledelegates/transitiondelegate.cpp
   src/library/trackcollection.cpp
   src/library/trackcollectioniterator.cpp
   src/library/trackcollectionmanager.cpp
@@ -1748,6 +1749,7 @@ add_library(
   src/widget/hotcuedrag.cpp
   src/widget/paintable.cpp
   src/widget/wanalysislibrarytableview.cpp
+  src/widget/wautodjqueue.cpp
   src/widget/wbasewidget.cpp
   src/widget/wbattery.cpp
   src/widget/wbeatspinbox.cpp
@@ -1817,6 +1819,7 @@ add_library(
   src/widget/wtracktableview.cpp
   src/widget/wtracktableviewheader.cpp
   src/widget/wtrackwidgetgroup.cpp
+  src/widget/wtransitioneditor.cpp
   src/widget/wvumeter.cpp
   src/widget/wvumeterbase.cpp
   src/widget/wvumeterlegacy.cpp

@@ -170,7 +170,8 @@ void PlaylistTableModel::selectPlaylist(int playlistId) {
             << "'' AS " + LIBRARYTABLE_PREVIEW
             // For sorting the cover art column we give LIBRARYTABLE_COVERART
             // the same value as the cover digest.
-            << LIBRARYTABLE_COVERART_DIGEST + " AS " + LIBRARYTABLE_COVERART;
+            << LIBRARYTABLE_COVERART_DIGEST + " AS " + LIBRARYTABLE_COVERART
+            << PLAYLISTTRACKSTABLE_TRANSITIONTIME;
 
     QString queryString = QString(
             "CREATE TEMPORARY VIEW IF NOT EXISTS %1 AS "
@@ -389,6 +390,28 @@ mixxx::Duration PlaylistTableModel::getTotalDuration(const QModelIndexList& indi
     return mixxx::Duration::fromSeconds(durationTotal);
 }
 
+std::optional<double> PlaylistTableModel::getTransitionTimeForRow(int row) const {
+    if (row < 0 || row >= rowCount()) {
+        return std::nullopt;
+    }
+    const int transitionColumn =
+            fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_TRANSITIONTIME);
+    if (transitionColumn < 0) {
+        return std::nullopt;
+    }
+    const QVariant data = index(row, transitionColumn).data(Qt::EditRole);
+    if (data.isNull()) {
+        // PlaylistTracks.transition_time is NULL, no override for this entry.
+        return std::nullopt;
+    }
+    bool ok = false;
+    const double seconds = data.toDouble(&ok);
+    if (!ok) {
+        return std::nullopt;
+    }
+    return seconds;
+}
+
 bool PlaylistTableModel::isColumnInternal(int column) {
     return column == fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_TRACKID) ||
             TrackSetTableModel::isColumnInternal(column);
@@ -399,8 +422,34 @@ bool PlaylistTableModel::isColumnHiddenByDefault(int column) {
         return true;
     } else if (column == fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION)) {
         return false;
+    } else if (column == fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_TRANSITIONTIME)) {
+        // The per-entry transition time only has an effect on the Auto DJ queue,
+        // so only show it there by default.
+        const int autoDjPlaylistId = m_pTrackCollectionManager->internalCollection()
+                                             ->getPlaylistDAO()
+                                             .getPlaylistIdFromName(AUTODJ_TABLE);
+        return m_iPlaylistId != autoDjPlaylistId;
     }
     return BaseSqlTableModel::isColumnHiddenByDefault(column);
+}
+
+void PlaylistTableModel::setTransitionTimeForRow(int row, std::optional<double> seconds) {
+    const int positionColumn =
+            fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION);
+    const int position = index(row, positionColumn).data().toInt();
+    if (position <= 0) {
+        return;
+    }
+    auto& playlistDao =
+            m_pTrackCollectionManager->internalCollection()->getPlaylistDAO();
+    if (seconds.has_value()) {
+        playlistDao.setTrackTransitionTime(m_iPlaylistId, position, *seconds);
+    } else {
+        // No value reverts to the global transition time.
+        playlistDao.clearTrackTransitionTime(m_iPlaylistId, position);
+    }
+    // Refresh the view so the edited value is reflected immediately.
+    select();
 }
 
 TrackModel::Capabilities PlaylistTableModel::getCapabilities() const {

@@ -138,6 +138,13 @@ QVariant AutoDJFeature::title() {
     return tr("Auto DJ");
 }
 
+PlaylistTableModel* AutoDJFeature::getTableModel() const {
+    if (!m_pAutoDJProcessor) {
+        return nullptr;
+    }
+    return m_pAutoDJProcessor->getTableModel();
+}
+
 void AutoDJFeature::bindLibraryWidget(
         WLibrary* libraryWidget,
         KeyboardEventFilter* keyboard) {

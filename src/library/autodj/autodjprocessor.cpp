@@ -31,6 +31,7 @@ DeckAttributes::DeckAttributes(int index,
           isFromDeck(false),
           loading(false),
           m_orientation(group, "orientation"),
+          m_volume(group, "volume"),
           m_playPos(group, "playposition"),
           m_play(group, "play"),
           m_repeat(group, "repeat"),
@@ -42,6 +43,7 @@ DeckAttributes::DeckAttributes(int index,
           m_sampleRate(group, "track_samplerate"),
           m_rateRatio(group, "rate_ratio"),
           m_pPlayer(pPlayer) {
+    resetEnvelopeRamps();
     connect(m_pPlayer, &BaseTrackPlayer::newTrackLoaded,
             this, &DeckAttributes::slotTrackLoaded);
     connect(m_pPlayer, &BaseTrackPlayer::loadingTrack,
@@ -118,6 +120,8 @@ AutoDJProcessor::AutoDJProcessor(
           m_eState(ADJ_DISABLED),
           m_transitionProgress(0.0),
           m_transitionTime(kTransitionPreferenceDefault),
+          m_envelopeTransitions(true),
+          m_pGapTimerDeck(nullptr),
           m_pPlayerManager(pPlayerManager),
           m_coCrossfader(QStringLiteral("[Master]"), QStringLiteral("crossfader")),
           m_coCrossfaderReverse(QStringLiteral("[Mixer Profile]"), QStringLiteral("xFaderReverse")),
@@ -160,6 +164,13 @@ AutoDJProcessor::AutoDJProcessor(
     m_transitionMode = m_pConfig->getValue(
             ConfigKey(kPreferenceGroup, kTransitionModePreferenceName),
             TransitionMode::FullIntroOutro);
+
+    m_envelopeTransitions = m_pConfig->getValue(
+            ConfigKey(kPreferenceGroup, QStringLiteral("EnvelopeTransitions")),
+            true);
+
+    m_gapTimer.setSingleShot(true);
+    connect(&m_gapTimer, &QTimer::timeout, this, &AutoDJProcessor::gapTimerExpired);
 }
 
 void AutoDJProcessor::slotNumberOfDecksChanged(int decks) {
@@ -253,6 +264,32 @@ void AutoDJProcessor::fadeNow() {
     const double fromDeckCurrentSecond = fromDeckDuration * pFromDeck->playPosition();
     const double toDeckCurrentSecond = toDeckDuration * pToDeck->playPosition();
 
+    if (m_envelopeTransitions) {
+        cancelGapTimer();
+        // Compressed envelope: fade the outgoing deck 1 -> 0 over the spinbox
+        // time starting now, and ramp the incoming deck up over the same time
+        // from its intro start. The crossfader is not moved.
+        double fadeTime = fabs(m_transitionTime);
+        fadeTime = math_min(fadeTime, fromDeckEndSecond - fromDeckCurrentSecond);
+        const double introStartSecond = getIntroStartSecond(pToDeck);
+        pFromDeck->fadeOutStartSec = fromDeckCurrentSecond;
+        pFromDeck->fadeOutEndSec = fromDeckCurrentSecond + fadeTime;
+        pFromDeck->fadeBeginPos = fromDeckCurrentSecond / fromDeckDuration;
+        pFromDeck->fadeEndPos = math_min(
+                pFromDeck->fadeOutEndSec / fromDeckDuration, 1.0);
+        pToDeck->fadeInStartSec = introStartSecond;
+        pToDeck->fadeInEndSec = math_min(introStartSecond + fadeTime, toDeckEndSecond);
+        // The spacing point (fadeOutEndSec - spacingSec) is "now", so the
+        // incoming deck is due immediately; start it here ourselves.
+        pToDeck->spacingSec = fadeTime;
+        pToDeck->startPos = math_min(introStartSecond / toDeckDuration, 1.0);
+        // Play before seeking: a seek on a paused deck would be treated as a
+        // cueing seek and replan the transition we just set up.
+        pToDeck->play();
+        pToDeck->setPlayPosition(pToDeck->startPos);
+        return;
+    }
+
     if (toDeckDuration - toDeckCurrentSecond < kMinimumTrackDurationSec) {
         // Remaining Track time is too short, user has has seeked near the end
         // Re-cue the track
@@ -322,6 +359,10 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::skipNext() {
     if (m_eState == ADJ_DISABLED) {
         emit autoDJError(ADJ_IS_INACTIVE);
         return ADJ_IS_INACTIVE;
+    }
+    if (m_envelopeTransitions) {
+        // The skipped track supersedes a pending silence-gap start.
+        cancelGapTimer();
     }
     // Load the next song from the queue.
     DeckAttributes* pLeftDeck = getLeftDeck();
@@ -437,9 +478,29 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::toggleAutoDJ(bool enable) {
             return ADJ_QUEUE_EMPTY;
         }
 
+        // Capture the per-entry transition time of the queue entry being
+        // consumed, see loadNextTrackFromQueue().
+        const std::optional<double> nextTrackTransitionTime =
+                m_pAutoDJTableModel->getTransitionTimeForRow(0);
+
         // Track is available so GO
         m_enabledAutoDJ.setAndConfirm(1.0);
         qDebug() << "Auto DJ enabled";
+
+        if (m_envelopeTransitions) {
+            // Take both Auto DJ decks off the crossfader: their channel
+            // volumes are driven by the envelope ramps instead. Save the
+            // orientations for restore on disable; the deck's logical side
+            // keeps using the saved value (see DeckAttributes::isLeft()).
+            for (DeckAttributes* pDeck : {pLeftDeck, pRightDeck}) {
+                if (!pDeck->savedOrientation.has_value()) {
+                    pDeck->savedOrientation = pDeck->orientation();
+                }
+                pDeck->setOrientation(static_cast<double>(EngineChannel::CENTER));
+                // Drop any ramp plan left over from a previous session.
+                pDeck->resetEnvelopeRamps();
+            }
+        }
 
         m_coCrossfader.connectValueChanged(this, &AutoDJProcessor::crossfaderChanged);
 
@@ -546,12 +607,15 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::toggleAutoDJ(bool enable) {
             // playerPositionChanged for deck1 after the track is loaded.
             m_eState = ADJ_ENABLE_P1LOADED;
 
-            // Move crossfader to the left.
-            setCrossfader(-1.0);
+            if (!m_envelopeTransitions) {
+                // Move crossfader to the left.
+                setCrossfader(-1.0);
+            }
 
             // Load track into the left deck and play. Once it starts playing,
             // we will receive a playerPositionChanged update for deck 1 which
             // will load a track into the right deck and switch to IDLE mode.
+            pLeftDeck->transitionTimeOverride = nextTrackTransitionTime;
             emitLoadTrackToPlayer(nextTrack, pLeftDeck->group, true);
         } else {
             // One of the two decks is playing. Switch into IDLE mode and wait
@@ -559,14 +623,20 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::toggleAutoDJ(bool enable) {
             m_eState = ADJ_IDLE;
             if (leftDeckPlaying) {
                 // Load track into the right deck.
+                pRightDeck->transitionTimeOverride = nextTrackTransitionTime;
                 emitLoadTrackToPlayer(nextTrack, pRightDeck->group, false);
-                // Move crossfader to the left.
-                setCrossfader(-1.0);
+                if (!m_envelopeTransitions) {
+                    // Move crossfader to the left.
+                    setCrossfader(-1.0);
+                }
             } else {
                 // Load track into the left deck.
+                pLeftDeck->transitionTimeOverride = nextTrackTransitionTime;
                 emitLoadTrackToPlayer(nextTrack, pLeftDeck->group, false);
-                // Move crossfader to the right.
-                setCrossfader(1.0);
+                if (!m_envelopeTransitions) {
+                    // Move crossfader to the right.
+                    setCrossfader(1.0);
+                }
             }
         }
         emitAutoDJStateChanged(m_eState);
@@ -580,6 +650,18 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::toggleAutoDJ(bool enable) {
                 &AutoDJProcessor::crossfaderChanged);
         for (const auto& pDeck : m_decks) {
             pDeck->disconnect(this);
+        }
+        if (m_envelopeTransitions) {
+            cancelGapTimer();
+            // Put the decks back on the crossfader and undo any envelope
+            // attenuation.
+            for (const auto& pDeck : m_decks) {
+                if (pDeck->savedOrientation.has_value()) {
+                    pDeck->setOrientation(*pDeck->savedOrientation);
+                    pDeck->savedOrientation = std::nullopt;
+                    pDeck->setChannelVolume(1.0);
+                }
+            }
         }
         if (m_pConfig->getValue<bool>(ConfigKey(kPreferenceGroup,
                     QStringLiteral("center_xfader_when_disabling")))) {
@@ -619,6 +701,11 @@ void AutoDJProcessor::controlAddRandomTrack(double value) {
 }
 
 void AutoDJProcessor::crossfaderChanged(double value) {
+    if (m_envelopeTransitions) {
+        // Envelope mode takes the decks off the crossfader entirely, so
+        // manual crossfader moves have no Auto DJ meaning.
+        return;
+    }
     if (m_eState == ADJ_IDLE) {
         // The user is changing the crossfader manually. If the user has
         // moved it all the way to the other side, make the deck faded away
@@ -682,6 +769,12 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
     // the track was playing, but is now stopped.
     bool thisDeckPlaying = thisDeck->isPlaying();
     bool otherDeckPlaying = otherDeck->isPlaying();
+
+    if (m_envelopeTransitions) {
+        // Drive this deck's channel volume from its envelope ramps on every
+        // position update. Decks outside any planned ramp sit at volume 1.
+        updateEnvelopeVolume(thisDeck, thisPlayPosition);
+    }
 
     // To switch out of ADJ_ENABLE_P1LOADED we wait for a playposition update
     // for either deck.
@@ -749,11 +842,13 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
         // If the user stops the toDeck during a fade, let the fade continue
         // and do not load the next track.
         if (!otherDeckPlaying && otherDeck->isFromDeck) {
-            // Force crossfader all the way to the (non fading) toDeck.
-            if (m_eState == ADJ_RIGHT_FADING) {
-                setCrossfader(-1.0);
-            } else {
-                setCrossfader(1.0);
+            if (!m_envelopeTransitions) {
+                // Force crossfader all the way to the (non fading) toDeck.
+                if (m_eState == ADJ_RIGHT_FADING) {
+                    setCrossfader(-1.0);
+                } else {
+                    setCrossfader(1.0);
+                }
             }
             m_eState = ADJ_IDLE;
             // Invalidate threshold calculated for the old otherDeck
@@ -811,14 +906,19 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
                     otherDeck->setPlayPosition(otherDeck->startPos);
                 }
 
-                if (m_crossfaderStartCenter) {
-                    setCrossfader(0.0);
-                } else if (thisDeck->fadeBeginPos >= thisDeck->fadeEndPos) {
-                    setCrossfader(thisDeck->isLeft() ? 1.0 : -1.0);
-                }
+                if (m_envelopeTransitions) {
+                    // The crossfader stays put; the toDeck is started below
+                    // when the spacing point (outro end - v) is reached.
+                } else {
+                    if (m_crossfaderStartCenter) {
+                        setCrossfader(0.0);
+                    } else if (thisDeck->fadeBeginPos >= thisDeck->fadeEndPos) {
+                        setCrossfader(thisDeck->isLeft() ? 1.0 : -1.0);
+                    }
 
-                if (!otherDeckPlaying) {
-                    otherDeck->play();
+                    if (!otherDeckPlaying) {
+                        otherDeck->play();
+                    }
                 }
 
                 // Now that we have started the other deck playing, remove the track
@@ -832,6 +932,49 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
                              << "but not playing";
                 }
             }
+        }
+
+        if (m_envelopeTransitions) {
+            if (m_eState != ADJ_LEFT_FADING && m_eState != ADJ_RIGHT_FADING) {
+                // this happens if the not playing track is cued into the
+                // outro region, calculated for the swapped roles.
+                return;
+            }
+            // The fade-out ramp itself is applied by updateEnvelopeVolume()
+            // above; here we only start the toDeck at the spacing point and
+            // stop the fromDeck at the outro end.
+            const double fromDeckDuration = getEndSecond(thisDeck);
+            const double posSecond = thisPlayPosition * fromDeckDuration;
+            const double spacing = otherDeck->spacingSec;
+            if (spacing > 0 && !otherDeckPlaying &&
+                    posSecond >= thisDeck->fadeOutEndSec - spacing) {
+                // Overlap: the toDeck was already seeked to its intro start
+                // when the transition was planned; its own position updates
+                // drive its fade-in ramp from now on.
+                otherDeck->play();
+            }
+            if (thisPlayPosition >= thisDeck->fadeEndPos) {
+                // The outgoing deck is silenced and stops at the outro end.
+                thisDeck->setChannelVolume(0.0);
+                thisDeck->stop();
+                m_transitionProgress = 1.0;
+                if (!otherDeck->isPlaying()) {
+                    if (spacing < 0) {
+                        // Real silence gap: delay the toDeck start by |v|
+                        // seconds with a single-shot timer. We stay in the
+                        // FADING state during the wait: the transition is
+                        // still in progress and FADING blocks replanning and
+                        // fadeNow until the toDeck actually starts.
+                        if (!m_gapTimer.isActive()) {
+                            startGapTimer(otherDeck, -spacing);
+                        }
+                    } else {
+                        // Butt joint (v == 0): start the toDeck right away.
+                        otherDeck->play();
+                    }
+                }
+            }
+            return;
         }
 
         double crossfaderTarget;
@@ -920,11 +1063,13 @@ TrackPointer AutoDJProcessor::getNextTrackFromQueue() {
     }
 }
 
-bool AutoDJProcessor::loadNextTrackFromQueue(const DeckAttributes& deck, bool play) {
+bool AutoDJProcessor::loadNextTrackFromQueue(DeckAttributes& deck, bool play) {
     TrackPointer nextTrack = getNextTrackFromQueue();
 
     // We ran out of tracks in the queue.
     if (!nextTrack) {
+        deck.transitionTimeOverride = std::nullopt;
+
         // Disable AutoDJ.
         toggleAutoDJ(false);
 
@@ -932,6 +1077,12 @@ bool AutoDJProcessor::loadNextTrackFromQueue(const DeckAttributes& deck, bool pl
         emitLoadTrackToPlayer(nextTrack, deck.group, false);
         return false;
     }
+
+    // Capture the per-entry transition time of the queue entry being consumed
+    // now, while it is still the top of the queue. Looking it up later (at
+    // transition time) would break with duplicate queue entries and with the
+    // entry already removed from the queue.
+    deck.transitionTimeOverride = m_pAutoDJTableModel->getTransitionTimeForRow(0);
 
     emitLoadTrackToPlayer(nextTrack, deck.group, play);
     return true;
@@ -1359,142 +1510,217 @@ void AutoDJProcessor::calculateTransition(DeckAttributes* pFromDeck,
     }
 
     m_crossfaderStartCenter = false;
-    switch (m_transitionMode) {
-    case TransitionMode::FullIntroOutro: {
-        // Use the outro or intro length for the transition time, whichever is
-        // shorter. Let the full outro and intro play; do not cut off any part
-        // of either.
-        //
-        // In the diagrams below,
-        // - is part of a track outside the outro/intro,
-        // o is part of the outro
-        // i is part of the intro
-        // | marks the boundaries of the transition
-        //
-        // When outro > intro:
-        // ------ooo|ooo|
-        //          |iii|------
-        //
-        // When outro < intro:
-        // ------|ooo|
-        //       |iii|iii-----
-        //
-        // If only the outro or intro length is marked but not both, use the one
-        // that is marked for the transition time. If neither is marked, fall
-        // back to the transition time from the spinbox.
-        double transitionLength = introLength;
-        if (outroLength > 0) {
-            if (transitionLength <= 0 || transitionLength > outroLength) {
-                // Use outro length when the intro is not defined or longer
-                // than the outro.
-                transitionLength = outroLength;
+    if (m_envelopeTransitions) {
+        // A fresh plan supersedes any pending silence-gap start.
+        cancelGapTimer();
+
+        // v is pure spacing: the incoming track's intro start lands at
+        // (outgoing outro end - v). v > 0 overlap, v = 0 butt joint, v < 0 a
+        // real silence gap of |v| seconds realized with a timer.
+        double spacing = pToDeck->transitionTimeOverride.has_value()
+                ? *pToDeck->transitionTimeOverride
+                : m_transitionTime;
+        if (spacing > 0) {
+            // Clamp the overlap so it fits into the incoming track before
+            // that track's own transition entry point (still in seconds).
+            const double room = pToDeck->fadeBeginPos - toDeckStartSeconds;
+            if (room < spacing) {
+                spacing = math_max(room, 0.0);
             }
         }
-        if (transitionLength > 0) {
-            const double transitionEnd = toDeckStartSeconds + transitionLength;
-            if (transitionEnd > pToDeck->fadeBeginPos) {
-                // End intro before next outro starts
-                transitionLength = pToDeck->fadeBeginPos - toDeckStartSeconds;
-                VERIFY_OR_DEBUG_ASSERT(transitionLength > 0) {
-                    // We seek to intro start above in this case so this never happens
-                    transitionLength = 1;
-                }
-            }
-            pFromDeck->fadeBeginPos = outroEnd - transitionLength;
-            pFromDeck->fadeEndPos = outroEnd;
-            pToDeck->startPos = toDeckStartSeconds;
-        } else {
-            useFixedFadeTime(pFromDeck, pToDeck, fromDeckPosition, outroEnd, toDeckStartSeconds);
-        }
-    } break;
-    case TransitionMode::FadeAtOutroStart: {
-        // Use the outro or intro length for the transition time, whichever is
-        // shorter. If the outro is longer than the intro, cut off the end
-        // of the outro.
-        //
-        // In the diagrams below,
-        // - is part of a track outside the outro/intro,
-        // o is part of the outro
-        // i is part of the intro
-        // | marks the boundaries of the transition
-        //
-        // When outro > intro:
-        // ------|ooo|ooo
-        //       |iii|------
-        //
-        // When outro < intro:
-        // ------|ooo|
-        //       |iii|iii-----
-        //
-        // If only the outro or intro length is marked but not both, use the one
-        // that is marked for the transition time. If neither is marked, fall
-        // back to the transition time from the spinbox.
-        double transitionLength = outroLength;
-        if (transitionLength > 0) {
-            if (introLength > 0) {
-                if (outroLength > introLength) {
-                    // Cut off end of outro
-                    transitionLength = introLength;
-                }
-            }
-            const double transitionEnd = toDeckStartSeconds + transitionLength;
-            if (transitionEnd > pToDeck->fadeBeginPos) {
-                // End intro before next outro starts
-                transitionLength = pToDeck->fadeBeginPos - toDeckStartSeconds;
-                VERIFY_OR_DEBUG_ASSERT(transitionLength > 0) {
-                    // We seek to intro start above in this case so this never happens
-                    transitionLength = 1;
-                }
-            }
-            pFromDeck->fadeBeginPos = outroStart;
-            pFromDeck->fadeEndPos = outroStart + transitionLength;
-            pToDeck->startPos = toDeckStartSeconds;
-        } else if (introLength > 0) {
-            transitionLength = introLength;
-            pFromDeck->fadeBeginPos = outroEnd - transitionLength;
-            pFromDeck->fadeEndPos = outroEnd;
-            pToDeck->startPos = toDeckStartSeconds;
-        } else {
-            useFixedFadeTime(pFromDeck, pToDeck, fromDeckPosition, outroEnd, toDeckStartSeconds);
-        }
-    } break;
-    case TransitionMode::FixedStartCenterSkipSilence:
-        m_crossfaderStartCenter = true;
-        // fall through intended!
-        [[fallthrough]];
-    case TransitionMode::FixedSkipSilence: {
-        double toDeckStartSecond;
-        pToDeck->fadeBeginPos = getLastSoundSecond(pToDeck);
-        if (seekToStartPoint || toDeckPositionSeconds >= pToDeck->fadeBeginPos) {
-            // toDeckPosition >= pToDeck->fadeBeginPos happens when the
-            // user has seeked or played the to track behind fadeBeginPos of
-            // the fade after the next.
-            // In this case we recue the track just before the transition.
-            toDeckStartSecond = getFirstSoundSecond(pToDeck);
-        } else {
-            toDeckStartSecond = toDeckPositionSeconds;
-        }
-        useFixedFadeTime(
-                pFromDeck,
+
+        // Outgoing deck: volume 1 until the outro start, linear fade to 0 at
+        // the outro end where the deck stops. The existing stop and removal
+        // logic keys on fadeEndPos.
+        pFromDeck->fadeOutStartSec = outroStart;
+        pFromDeck->fadeOutEndSec = outroEnd;
+        pFromDeck->fadeEndPos = outroEnd;
+        // Enter the FADING state early enough for both the fade-out ramp and
+        // the spacing point at which the incoming deck starts.
+        pFromDeck->fadeBeginPos = math_max(
+                math_min(outroStart, outroEnd - math_max(spacing, 0.0)),
+                fromDeckPosition);
+
+        // Incoming deck: silent until the intro start, linear ramp to full
+        // volume at the intro end. For negative spacing the deck is seeked
+        // exactly to the intro start (no pre-seek into silence); its start is
+        // delayed by the gap timer instead.
+        pToDeck->fadeInStartSec = introStart;
+        pToDeck->fadeInEndSec = math_min(
+                math_max(introEnd, introStart), toDeckEndPosition);
+        pToDeck->spacingSec = spacing;
+        pToDeck->startPos = toDeckStartSeconds;
+    } else if (pToDeck->transitionTimeOverride.has_value()) {
+        // Per-entry transition override: the queue entry that brought this
+        // track into the toDeck carries its own transition time, captured
+        // when the entry was taken from the top of the queue (see
+        // loadNextTrackFromQueue() and toggleAutoDJ()). Apply the fixed
+        // transition math with that value, anchored on the from deck's outro
+        // end and the to deck's intro start (both fall back to the last and
+        // first sound and the track edges), regardless of the global
+        // transition mode. Like the global transition time, a positive value
+        // is a crossfade overlap and a negative or zero value is a jump cut
+        // with a lead-in gap.
+        useFixedFadeTime(pFromDeck,
                 pToDeck,
                 fromDeckPosition,
-                getLastSoundSecond(pFromDeck),
-                toDeckStartSecond);
-    } break;
-    case TransitionMode::FixedFullTrack:
-    default: {
-        double startPoint;
-        pToDeck->fadeBeginPos = toDeckEndPosition;
-        if (seekToStartPoint || toDeckPositionSeconds >= pToDeck->fadeBeginPos) {
-            // toDeckPosition >= pToDeck->fadeBeginPos happens when the
-            // user has seeked or played the to track behind fadeBeginPos of
-            // the fade after the next.
-            // In this case we recue the track just before the transition.
-            startPoint = 0.0;
-        } else {
-            startPoint = toDeckPositionSeconds;
-        }
-        useFixedFadeTime(pFromDeck, pToDeck, fromDeckPosition, fromDeckEndPosition, startPoint);
+                outroEnd,
+                getIntroStartSecond(pToDeck),
+                *pToDeck->transitionTimeOverride);
+    } else {
+        switch (m_transitionMode) {
+        case TransitionMode::FullIntroOutro: {
+            // Use the outro or intro length for the transition time, whichever is
+            // shorter. Let the full outro and intro play; do not cut off any part
+            // of either.
+            //
+            // In the diagrams below,
+            // - is part of a track outside the outro/intro,
+            // o is part of the outro
+            // i is part of the intro
+            // | marks the boundaries of the transition
+            //
+            // When outro > intro:
+            // ------ooo|ooo|
+            //          |iii|------
+            //
+            // When outro < intro:
+            // ------|ooo|
+            //       |iii|iii-----
+            //
+            // If only the outro or intro length is marked but not both, use the one
+            // that is marked for the transition time. If neither is marked, fall
+            // back to the transition time from the spinbox.
+            double transitionLength = introLength;
+            if (outroLength > 0) {
+                if (transitionLength <= 0 || transitionLength > outroLength) {
+                    // Use outro length when the intro is not defined or longer
+                    // than the outro.
+                    transitionLength = outroLength;
+                }
+            }
+            if (transitionLength > 0) {
+                const double transitionEnd = toDeckStartSeconds + transitionLength;
+                if (transitionEnd > pToDeck->fadeBeginPos) {
+                    // End intro before next outro starts
+                    transitionLength = pToDeck->fadeBeginPos - toDeckStartSeconds;
+                    VERIFY_OR_DEBUG_ASSERT(transitionLength > 0) {
+                        // We seek to intro start above in this case so this never happens
+                        transitionLength = 1;
+                    }
+                }
+                pFromDeck->fadeBeginPos = outroEnd - transitionLength;
+                pFromDeck->fadeEndPos = outroEnd;
+                pToDeck->startPos = toDeckStartSeconds;
+            } else {
+                useFixedFadeTime(pFromDeck,
+                        pToDeck,
+                        fromDeckPosition,
+                        outroEnd,
+                        toDeckStartSeconds,
+                        m_transitionTime);
+            }
+        } break;
+        case TransitionMode::FadeAtOutroStart: {
+            // Use the outro or intro length for the transition time, whichever is
+            // shorter. If the outro is longer than the intro, cut off the end
+            // of the outro.
+            //
+            // In the diagrams below,
+            // - is part of a track outside the outro/intro,
+            // o is part of the outro
+            // i is part of the intro
+            // | marks the boundaries of the transition
+            //
+            // When outro > intro:
+            // ------|ooo|ooo
+            //       |iii|------
+            //
+            // When outro < intro:
+            // ------|ooo|
+            //       |iii|iii-----
+            //
+            // If only the outro or intro length is marked but not both, use the one
+            // that is marked for the transition time. If neither is marked, fall
+            // back to the transition time from the spinbox.
+            double transitionLength = outroLength;
+            if (transitionLength > 0) {
+                if (introLength > 0) {
+                    if (outroLength > introLength) {
+                        // Cut off end of outro
+                        transitionLength = introLength;
+                    }
+                }
+                const double transitionEnd = toDeckStartSeconds + transitionLength;
+                if (transitionEnd > pToDeck->fadeBeginPos) {
+                    // End intro before next outro starts
+                    transitionLength = pToDeck->fadeBeginPos - toDeckStartSeconds;
+                    VERIFY_OR_DEBUG_ASSERT(transitionLength > 0) {
+                        // We seek to intro start above in this case so this never happens
+                        transitionLength = 1;
+                    }
+                }
+                pFromDeck->fadeBeginPos = outroStart;
+                pFromDeck->fadeEndPos = outroStart + transitionLength;
+                pToDeck->startPos = toDeckStartSeconds;
+            } else if (introLength > 0) {
+                transitionLength = introLength;
+                pFromDeck->fadeBeginPos = outroEnd - transitionLength;
+                pFromDeck->fadeEndPos = outroEnd;
+                pToDeck->startPos = toDeckStartSeconds;
+            } else {
+                useFixedFadeTime(pFromDeck,
+                        pToDeck,
+                        fromDeckPosition,
+                        outroEnd,
+                        toDeckStartSeconds,
+                        m_transitionTime);
+            }
+        } break;
+        case TransitionMode::FixedStartCenterSkipSilence:
+            m_crossfaderStartCenter = true;
+            // fall through intended!
+            [[fallthrough]];
+        case TransitionMode::FixedSkipSilence: {
+            double toDeckStartSecond;
+            pToDeck->fadeBeginPos = getLastSoundSecond(pToDeck);
+            if (seekToStartPoint || toDeckPositionSeconds >= pToDeck->fadeBeginPos) {
+                // toDeckPosition >= pToDeck->fadeBeginPos happens when the
+                // user has seeked or played the to track behind fadeBeginPos of
+                // the fade after the next.
+                // In this case we recue the track just before the transition.
+                toDeckStartSecond = getFirstSoundSecond(pToDeck);
+            } else {
+                toDeckStartSecond = toDeckPositionSeconds;
+            }
+            useFixedFadeTime(
+                    pFromDeck,
+                    pToDeck,
+                    fromDeckPosition,
+                    getLastSoundSecond(pFromDeck),
+                    toDeckStartSecond,
+                    m_transitionTime);
+        } break;
+        case TransitionMode::FixedFullTrack:
+        default: {
+            double startPoint;
+            pToDeck->fadeBeginPos = toDeckEndPosition;
+            if (seekToStartPoint || toDeckPositionSeconds >= pToDeck->fadeBeginPos) {
+                // toDeckPosition >= pToDeck->fadeBeginPos happens when the
+                // user has seeked or played the to track behind fadeBeginPos of
+                // the fade after the next.
+                // In this case we recue the track just before the transition.
+                startPoint = 0.0;
+            } else {
+                startPoint = toDeckPositionSeconds;
+            }
+            useFixedFadeTime(pFromDeck,
+                    pToDeck,
+                    fromDeckPosition,
+                    fromDeckEndPosition,
+                    startPoint,
+                    m_transitionTime);
+            }
         }
     }
 
@@ -1524,14 +1750,15 @@ void AutoDJProcessor::useFixedFadeTime(
         DeckAttributes* pToDeck,
         double fromDeckSecond,
         double fadeEndSecond,
-        double toDeckStartSecond) {
-    if (m_transitionTime > 0.0) {
+        double toDeckStartSecond,
+        double transitionTime) {
+    if (transitionTime > 0.0) {
         // Guard against the next track being too short. This transition must finish
         // before the next transition starts.
         double toDeckOutroStart = pToDeck->fadeBeginPos;
         if (pToDeck->fadeBeginPos >= pToDeck->fadeEndPos) {
             // no outro defined, the toDeck will also use the transition time
-            toDeckOutroStart -= m_transitionTime;
+            toDeckOutroStart -= transitionTime;
         }
         if (toDeckOutroStart <= toDeckStartSecond + kMinimumTrackDurationSec) {
             // we have already passed the outro start
@@ -1550,21 +1777,86 @@ void AutoDJProcessor::useFixedFadeTime(
             // use the remaining time for fading
             toDeckOutroStart = (end - toDeckStartSecond) / 2 + toDeckStartSecond;
         }
-        double transitionTime = math_min(toDeckOutroStart - toDeckStartSecond,
-                m_transitionTime);
-        VERIFY_OR_DEBUG_ASSERT(transitionTime >= kMinimumTrackDurationSec / 2) {
-            transitionTime = kMinimumTrackDurationSec / 2;
+        double fadeTime = math_min(toDeckOutroStart - toDeckStartSecond,
+                transitionTime);
+        VERIFY_OR_DEBUG_ASSERT(fadeTime >= kMinimumTrackDurationSec / 2) {
+            fadeTime = kMinimumTrackDurationSec / 2;
         }
         // Note: pFromDeck->fadeBeginPos >= pFromDeck->fadeEndPos is handled in
         // playerPositionChanged() causing a jump cut.
-        pFromDeck->fadeBeginPos = math_max(fadeEndSecond - transitionTime, fromDeckSecond);
+        pFromDeck->fadeBeginPos = math_max(fadeEndSecond - fadeTime, fromDeckSecond);
         pFromDeck->fadeEndPos = fadeEndSecond;
         pToDeck->startPos = toDeckStartSecond;
     } else {
         pFromDeck->fadeBeginPos = fadeEndSecond;
         pFromDeck->fadeEndPos = fadeEndSecond;
-        pToDeck->startPos = toDeckStartSecond + m_transitionTime;
+        pToDeck->startPos = toDeckStartSecond + transitionTime;
     }
+}
+
+void AutoDJProcessor::updateEnvelopeVolume(DeckAttributes* pDeck, double playPosition) {
+    const double duration = getEndSecond(pDeck);
+    if (duration <= 0) {
+        return;
+    }
+    const double posSecond = playPosition * duration;
+    double volume;
+    if (pDeck->isFromDeck) {
+        // Fade out: 1 before the outro start, linear ramp to 0 at the outro
+        // end. A degenerate ramp (no outro marked) is a plain cut.
+        if (pDeck->fadeOutEndSec <= pDeck->fadeOutStartSec) {
+            volume = posSecond >= pDeck->fadeOutEndSec ? 0.0 : 1.0;
+        } else if (posSecond <= pDeck->fadeOutStartSec) {
+            volume = 1.0;
+        } else if (posSecond >= pDeck->fadeOutEndSec) {
+            volume = 0.0;
+        } else {
+            volume = (pDeck->fadeOutEndSec - posSecond) /
+                    (pDeck->fadeOutEndSec - pDeck->fadeOutStartSec);
+        }
+    } else {
+        // Fade in: 0 before the intro start, linear ramp to 1 at the intro
+        // end, then 1: a deck playing outside any transition sits at full
+        // volume. A degenerate ramp goes to full volume instantly.
+        if (pDeck->fadeInEndSec <= pDeck->fadeInStartSec) {
+            volume = posSecond >= pDeck->fadeInStartSec ? 1.0 : 0.0;
+        } else if (posSecond <= pDeck->fadeInStartSec) {
+            volume = 0.0;
+        } else if (posSecond >= pDeck->fadeInEndSec) {
+            volume = 1.0;
+        } else {
+            volume = (posSecond - pDeck->fadeInStartSec) /
+                    (pDeck->fadeInEndSec - pDeck->fadeInStartSec);
+        }
+    }
+    pDeck->setChannelVolume(volume);
+}
+
+void AutoDJProcessor::startGapTimer(DeckAttributes* pDeck, double gapSeconds) {
+    m_pGapTimerDeck = pDeck;
+    m_gapTimer.start(static_cast<int>(gapSeconds * 1000.0));
+}
+
+void AutoDJProcessor::cancelGapTimer() {
+    m_gapTimer.stop();
+    m_pGapTimerDeck = nullptr;
+}
+
+void AutoDJProcessor::gapTimerExpired() {
+    // Stop explicitly: tests invoke this directly while the timer is pending.
+    m_gapTimer.stop();
+    DeckAttributes* pDeck = m_pGapTimerDeck;
+    m_pGapTimerDeck = nullptr;
+    if (!pDeck || m_eState == ADJ_DISABLED) {
+        return;
+    }
+    if (pDeck->isPlaying() || !pDeck->getLoadedTrack()) {
+        return;
+    }
+    // The deck was seeked to its intro start when the transition was planned;
+    // just start it. Its position updates drive the fade-in ramp and complete
+    // the transition state machine.
+    pDeck->play();
 }
 
 void AutoDJProcessor::playerTrackLoaded(DeckAttributes* pDeck, TrackPointer pTrack) {
@@ -1607,6 +1899,12 @@ void AutoDJProcessor::playerTrackLoaded(DeckAttributes* pDeck, TrackPointer pTra
             // which may calls the calculateTransition() again without seek = true;
             pDeck->setPlayPosition(pDeck->startPos);
         }
+        if (m_envelopeTransitions) {
+            // The freshly loaded deck is the pending toDeck: initialize its
+            // channel volume from its fade-in ramp (0 while the ramp starts
+            // later, 1 for a degenerate instant ramp).
+            updateEnvelopeVolume(pDeck, pDeck->playPosition());
+        }
         // we are her in the relative domain 0..1
         if (!fromDeck->isPlaying() && fromDeck->playPosition() >= 1.0) {
             // repeat a probably missed update
@@ -1635,6 +1933,27 @@ void AutoDJProcessor::playerLoadingTrack(DeckAttributes* pDeck,
 
     pDeck->loading = true;
 
+    if (m_envelopeTransitions) {
+        // The old track's ramp plan does not apply to the new track; the
+        // toDeck ramps are replanned in playerTrackLoaded().
+        pDeck->resetEnvelopeRamps();
+        if (m_pGapTimerDeck == pDeck) {
+            cancelGapTimer();
+        }
+    }
+
+    // Reset the per-entry transition time when the deck receives a track
+    // outside the queue path (a manual load or an ejection). Queue loads keep
+    // the value captured when the entry was consumed: at that moment the
+    // entry is still the top of the queue, so the loading track matches it.
+    const TrackId newTrackId = pNewTrack ? pNewTrack->getId() : TrackId();
+    if (!newTrackId.isValid() ||
+            newTrackId !=
+                    m_pAutoDJTableModel->getTrackId(
+                            m_pAutoDJTableModel->index(0, 0))) {
+        pDeck->transitionTimeOverride = std::nullopt;
+    }
+
     // The Deck is loading an new track
 
     // There are four conditions under which we load a track.
@@ -1658,6 +1977,14 @@ void AutoDJProcessor::playerLoadingTrack(DeckAttributes* pDeck,
 void AutoDJProcessor::playerEmpty(DeckAttributes* pDeck) {
     if constexpr (sDebug) {
         qDebug() << this << "playerEmpty()" << pDeck->group;
+    }
+
+    if (m_envelopeTransitions) {
+        // An ejected deck must not stay attenuated.
+        pDeck->setChannelVolume(1.0);
+        if (m_pGapTimerDeck == pDeck) {
+            cancelGapTimer();
+        }
     }
 
     // The Deck has ejected a track and no new one is loaded

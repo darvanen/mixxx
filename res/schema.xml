@@ -593,4 +593,15 @@ reapplying those migrations.
       ALTER TABLE library ADD COLUMN tuning_frequency_hz FLOAT DEFAULT 0.0;
     </sql>
   </revision>
+  <revision version="41" min_compatible="3">
+    <description>
+      Add transition_time column to PlaylistTracks to store a per-entry Auto DJ
+      transition duration (in seconds). NULL means "use the global transition
+      time". The value is interpreted as the transition that brings this entry
+      in, i.e. the gap before it (DiscoXT-style per-entry transitions).
+    </description>
+    <sql>
+      ALTER TABLE PlaylistTracks ADD COLUMN transition_time REAL DEFAULT NULL;
+    </sql>
+  </revision>
 </schema>

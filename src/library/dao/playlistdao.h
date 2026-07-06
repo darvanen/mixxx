@@ -94,6 +94,13 @@ class PlaylistDAO : public QObject, public virtual DAO {
     void removeTrackFromPlaylist(int playlistId, int position);
     void removeTracksFromPlaylist(int playlistId, const QList<int>& positions);
     void removeTracksFromPlaylistById(int playlistId, TrackId trackId);
+    // Set the per-entry Auto DJ transition time (in seconds) for the track at
+    // the given position. Stored as the transition that brings this entry in,
+    // signed like the global transition time (positive = crossfade overlap,
+    // negative = gap).
+    void setTrackTransitionTime(int playlistId, int position, double seconds);
+    // Clear the per-entry transition time (revert to the global transition time).
+    void clearTrackTransitionTime(int playlistId, int position);
     // Insert a track into a specific position in a playlist
     bool insertTrackIntoPlaylist(TrackId trackId, int playlistId, int position);
     // Inserts a list of tracks into playlist

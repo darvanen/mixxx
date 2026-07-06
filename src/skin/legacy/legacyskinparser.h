@@ -26,6 +26,8 @@ class WStemLabel;
 class ControlObject;
 class LaunchImage;
 class WWidgetGroup;
+class WAutoDJQueue;
+class WTransitionEditor;
 
 class LegacySkinParser : public QObject, public SkinParser {
     Q_OBJECT
@@ -127,6 +129,8 @@ class LegacySkinParser : public QObject, public SkinParser {
     QWidget* parseSearchBox(const QDomElement& node);
     QWidget* parseLibrary(const QDomElement& node);
     QWidget* parseLibrarySidebar(const QDomElement& node);
+    QWidget* parseAutoDJQueue(const QDomElement& node);
+    QWidget* parseTransitionEditor(const QDomElement& node);
     QWidget* parseBattery(const QDomElement& node);
     QWidget* parseRecordingDuration(const QDomElement& node);
     QWidget* parseCoverArt(const QDomElement& node);
@@ -161,6 +165,10 @@ class LegacySkinParser : public QObject, public SkinParser {
             const QString& nodeName,
             bool* pCreated = nullptr);
 
+    // Wires the Auto DJ queue panel to the transition editor panel once
+    // both have been created. The skin may create them in either order.
+    void connectQueueToTransitionEditor();
+
     QString parseLaunchImageStyle(const QDomNode& node);
     QString stylesheetAbsIconPaths(QString& style);
     bool requiresStem(const QDomElement& node);
@@ -176,6 +184,11 @@ class LegacySkinParser : public QObject, public SkinParser {
     EffectsManager* m_pEffectsManager;
     RecordingManager* m_pRecordingManager;
     QWidget* m_pParent;
+    // The Auto DJ queue and transition editor panels created while parsing
+    // the current skin, so they can be wired together (see
+    // connectQueueToTransitionEditor()).
+    WAutoDJQueue* m_pAutoDJQueueWidget;
+    WTransitionEditor* m_pTransitionEditorWidget;
     std::unique_ptr<SkinContext> m_pContext;
     QString m_style;
     Tooltips m_tooltips;

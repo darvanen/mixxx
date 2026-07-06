@@ -49,6 +49,7 @@ WTrackTableView::WTrackTableView(QWidget* pParent,
           m_pConfig(pConfig),
           m_pLibrary(pLibrary),
           m_backgroundColorOpacity(backgroundColorOpacity),
+          m_sourceIdentifier(QStringLiteral("library")),
           // Default color for the focus border of TableItemDelegates
           m_focusBorderColor(kDefaultFocusBorderColor),
           m_trackPlayedColor(kDefaultTrackPlayedColor),
@@ -708,7 +709,7 @@ void WTrackTableView::mouseMoveEvent(QMouseEvent* pEvent) {
             }
             locations.append(pTrackModel->getTrackLocation(index));
         }
-        DragAndDropHelper::dragTrackLocations(locations, this, "library");
+        DragAndDropHelper::dragTrackLocations(locations, this, m_sourceIdentifier);
     }
 }
 
@@ -725,7 +726,7 @@ void WTrackTableView::dragEnterEvent(QDragEnterEvent * event) {
             event->acceptProposedAction();
         }
     } else if (DragAndDropHelper::dragEnterAccept(*event->mimeData(),
-                       "library",
+                       m_sourceIdentifier,
                        true,
                        true)) {
         event->acceptProposedAction();

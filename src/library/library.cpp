@@ -822,3 +822,10 @@ LibraryTableModel* Library::trackTableModel() const {
 
     return m_pMixxxLibraryFeature->trackTableModel();
 }
+
+PlaylistTableModel* Library::autoDJTableModel() const {
+    if (!m_pAutoDJFeature) {
+        return nullptr;
+    }
+    return m_pAutoDJFeature->getTableModel();
+}

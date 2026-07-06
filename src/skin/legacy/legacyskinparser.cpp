@@ -33,6 +33,7 @@
 #include "waveform/vsyncthread.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "widget/controlwidgetconnection.h"
+#include "widget/wautodjqueue.h"
 #include "widget/wbasewidget.h"
 #include "widget/wbattery.h"
 #include "widget/wbeatspinbox.h"
@@ -86,6 +87,7 @@
 #include "widget/wtime.h"
 #include "widget/wtrackproperty.h"
 #include "widget/wtrackwidgetgroup.h"
+#include "widget/wtransitioneditor.h"
 #include "widget/wvumeter.h"
 #include "widget/wvumeterglsl.h"
 #include "widget/wvumeterlegacy.h"
@@ -172,7 +174,9 @@ LegacySkinParser::LegacySkinParser(UserSettingsPointer pConfig)
           m_pVCManager(nullptr),
           m_pEffectsManager(nullptr),
           m_pRecordingManager(nullptr),
-          m_pParent(nullptr) {
+          m_pParent(nullptr),
+          m_pAutoDJQueueWidget(nullptr),
+          m_pTransitionEditorWidget(nullptr) {
 }
 
 LegacySkinParser::LegacySkinParser(UserSettingsPointer pConfig,
@@ -193,7 +197,9 @@ LegacySkinParser::LegacySkinParser(UserSettingsPointer pConfig,
           m_pVCManager(pVCMan),
           m_pEffectsManager(pEffectsManager),
           m_pRecordingManager(pRecordingManager),
-          m_pParent(nullptr) {
+          m_pParent(nullptr),
+          m_pAutoDJQueueWidget(nullptr),
+          m_pTransitionEditorWidget(nullptr) {
     DEBUG_ASSERT(m_pSkinCreatedControls);
 }
 
@@ -646,6 +652,10 @@ QList<QWidget*> LegacySkinParser::parseNode(const QDomElement& node) {
         result = wrapWidget(parseLibrarySidebar(node));
     } else if (nodeName == "Library") {
         result = wrapWidget(parseLibrary(node));
+    } else if (nodeName == "AutoDJQueue") {
+        result = wrapWidget(parseAutoDJQueue(node));
+    } else if (nodeName == "TransitionEditor") {
+        result = wrapWidget(parseTransitionEditor(node));
     } else if (nodeName == "Key") {
         result = wrapWidget(parseEngineKey(node));
     } else if (nodeName == "Battery") {
@@ -1718,6 +1728,42 @@ QWidget* LegacySkinParser::parseLibrarySidebar(const QDomElement& node) {
     m_pLibrary->bindSidebarWidget(pLibrarySidebar);
     commonWidgetSetup(node, pLibrarySidebar, false);
     return pLibrarySidebar;
+}
+
+QWidget* LegacySkinParser::parseAutoDJQueue(const QDomElement& node) {
+    WAutoDJQueue* pAutoDJQueue = new WAutoDJQueue(
+            m_pParent, m_pConfig, m_pLibrary, m_pKeyboard);
+    if (pAutoDJQueue->model() == nullptr) {
+        // The widget stays empty but the skin still loads.
+        qWarning() << "AutoDJQueue: Auto DJ table model is not available";
+    }
+    commonWidgetSetup(node, pAutoDJQueue, false);
+    m_pAutoDJQueueWidget = pAutoDJQueue;
+    connectQueueToTransitionEditor();
+    return pAutoDJQueue;
+}
+
+QWidget* LegacySkinParser::parseTransitionEditor(const QDomElement& node) {
+    WTransitionEditor* pTransitionEditor = new WTransitionEditor(
+            m_pParent, m_pConfig, m_pLibrary, m_pPlayerManager);
+    commonWidgetSetup(node, pTransitionEditor, false);
+    m_pTransitionEditorWidget = pTransitionEditor;
+    connectQueueToTransitionEditor();
+    return pTransitionEditor;
+}
+
+void LegacySkinParser::connectQueueToTransitionEditor() {
+    if (!m_pAutoDJQueueWidget || !m_pTransitionEditorWidget) {
+        return;
+    }
+    QObject::connect(m_pAutoDJQueueWidget,
+            &WAutoDJQueue::currentQueueRowChanged,
+            m_pTransitionEditorWidget,
+            &WTransitionEditor::setQueueRow);
+    // Initialize the editor with whatever is selected right now (usually
+    // nothing while the skin is being parsed).
+    m_pTransitionEditorWidget->setQueueRow(
+            m_pAutoDJQueueWidget->currentQueueRow());
 }
 
 QWidget* LegacySkinParser::parseTableView(const QDomElement& node) {

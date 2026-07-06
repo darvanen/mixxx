@@ -77,6 +77,7 @@ const QString PLAYLISTTRACKSTABLE_TRACKID = QStringLiteral("track_id");
 const QString PLAYLISTTRACKSTABLE_POSITION = QStringLiteral("position");
 const QString PLAYLISTTRACKSTABLE_PLAYLISTID = QStringLiteral("playlist_id");
 const QString PLAYLISTTRACKSTABLE_DATETIMEADDED = QStringLiteral("pl_datetime_added");
+const QString PLAYLISTTRACKSTABLE_TRANSITIONTIME = QStringLiteral("transition_time");
 
 const QString REKORDBOX_ANALYZE_PATH = "analyze_path";
 

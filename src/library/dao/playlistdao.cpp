@@ -843,6 +843,31 @@ void PlaylistDAO::removeTracksFromPlaylistInner(int playlistId, int position) {
     }
 }
 
+void PlaylistDAO::setTrackTransitionTime(int playlistId, int position, double seconds) {
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+            "UPDATE PlaylistTracks SET transition_time = :seconds "
+            "WHERE playlist_id = :playlist_id AND position = :position"));
+    query.bindValue(":seconds", seconds);
+    query.bindValue(":playlist_id", playlistId);
+    query.bindValue(":position", position);
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+    }
+}
+
+void PlaylistDAO::clearTrackTransitionTime(int playlistId, int position) {
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+            "UPDATE PlaylistTracks SET transition_time = NULL "
+            "WHERE playlist_id = :playlist_id AND position = :position"));
+    query.bindValue(":playlist_id", playlistId);
+    query.bindValue(":position", position);
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+    }
+}
+
 bool PlaylistDAO::insertTrackIntoPlaylist(TrackId trackId, const int playlistId, int position) {
     if (playlistId < 0 || !trackId.isValid() || position < 0) {
         return false;

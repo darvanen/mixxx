@@ -83,6 +83,8 @@
       <attribute persist="true" config_key="[Skin],show_effectrack">1</attribute>
       <attribute persist="true" config_key="[Skin],show_4effectunits">0</attribute>
       <attribute persist="true" config_key="[Skin],show_superknobs">0</attribute>
+    <!-- Transition editor -->
+      <attribute persist="true" config_key="[Skin],show_transition_editor">1</attribute>
     <!-- Samplers -->
       <attribute persist="true" config_key="[Skin],show_samplers">0</attribute>
       <attribute persist="true" config_key="[LateNight],sampler_rows">1</attribute>
@@ -496,6 +498,28 @@
                         </WidgetGroup>
 
                         <Template src="skins:LateNight/fx_rack.xml"/>
+
+                        <!-- Auto DJ transition editor panel, stacked with the
+                             other racks. Toggled by the TRANSITION toolbar
+                             button via [Skin],show_transition_editor. -->
+                        <WidgetGroup>
+                          <ObjectName>TransitionEditorRack</ObjectName>
+                          <Layout>horizontal</Layout>
+                          <SizePolicy>me,max</SizePolicy>
+                          <Children>
+                            <!-- The editor prefers its sizeHint height
+                                 (160) but may shrink to 130 when vertical
+                                 space is tight, so its bottom control row
+                                 is never clipped away. -->
+                            <TransitionEditor>
+                              <Size>100me,130p</Size>
+                            </TransitionEditor>
+                          </Children>
+                          <Connection>
+                            <ConfigKey>[Skin],show_transition_editor</ConfigKey>
+                            <BindProperty>visible</BindProperty>
+                          </Connection>
+                        </WidgetGroup><!-- TransitionEditorRack -->
                         <Template src="skins:LateNight/samplers_rack.xml"/>
                         <Template src="skins:LateNight/mic_aux_rack.xml"/>
 
