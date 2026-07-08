@@ -36,16 +36,22 @@ class WAutoDJQueue : public QWidget, public WBaseWidget {
 
   signals:
     /// Emitted whenever the current queue entry changes. Also emitted once
-    /// after every model reset, even if the restored row number is
+    /// after every model rebuild, even if the restored row number is
     /// unchanged, so listeners reload the (possibly changed) entry.
     /// -1 means no selection.
     void currentQueueRowChanged(int row);
 
   private slots:
-    void slotModelAboutToBeReset();
-    void slotModelReset();
+    void slotRowsAboutToBeRemoved();
+    void slotRowsInserted();
+    void slotRowsRemoved();
 
   private:
+    /// Ends a model rebuild: restores the remembered current row (clamped
+    /// to the new row count, falling back to row 0 so the queue is never
+    /// without a current row while it has entries) and emits
+    /// currentQueueRowChanged() exactly once.
+    void restoreCurrentRow();
     /// Collapse the table to a single stretched title column painted by
     /// AutoDJQueueDelegate with three stacked text lines per entry. Must run
     /// after every WTrackTableView::loadTrackModel() call because that
@@ -62,9 +68,12 @@ class WAutoDJQueue : public QWidget, public WBaseWidget {
     PlaylistTableModel* m_pAutoDJTableModel;
     // Owned by m_pTrackTableView (QObject parent).
     AutoDJQueueDelegate* m_pQueueDelegate;
-    // Selection restore across model resets: setTransitionTimeForRow() and
-    // other writes call select() on the model, which resets it and clears
-    // the table view's selection.
+    // Selection restore across model rebuilds: drag reorders, Auto DJ
+    // consuming a track and other writes call select() on the shared
+    // model, which removes all rows and reinserts the new result
+    // (BaseSqlTableModel::clearRows() + replaceRows()), clearing the table
+    // view's selection. m_selectionRestorePending doubles as suppression
+    // of the transient currentRowChanged emissions during the rebuild.
     int m_rowToRestore;
-    bool m_inModelReset;
+    bool m_selectionRestorePending;
 };

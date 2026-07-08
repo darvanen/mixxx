@@ -48,7 +48,9 @@ class PlaylistTableModel final : public TrackSetTableModel {
 
     /// Persist the per-entry Auto DJ transition time for the entry shown at the
     /// given model row. std::nullopt clears the override (revert to the
-    /// global transition time). Called by TransitionDelegate, because the
+    /// global transition time). The edited cell is refreshed in place via
+    /// setTableColumnValue() instead of a full select() rebuild, so attached
+    /// views keep their selection. Called by TransitionDelegate, because the
     /// model's setData()/setTrackValueForColumn() path is sealed (final) and
     /// only knows how to write track properties, not PlaylistTracks columns.
     void setTransitionTimeForRow(int row, std::optional<double> seconds);

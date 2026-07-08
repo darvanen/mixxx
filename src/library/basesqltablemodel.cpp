@@ -191,6 +191,23 @@ void BaseSqlTableModel::replaceRows(
     }
 }
 
+void BaseSqlTableModel::setTableColumnValue(
+        int row, int column, const QVariant& value) {
+    VERIFY_OR_DEBUG_ASSERT(row >= 0 && row < m_rowInfo.size()) {
+        return;
+    }
+    VERIFY_OR_DEBUG_ASSERT(column >= 0 && column < m_tableColumns.size()) {
+        return;
+    }
+    QVector<QVariant>& columnValues = m_rowInfo[row].columnValues;
+    VERIFY_OR_DEBUG_ASSERT(column < columnValues.size()) {
+        return;
+    }
+    columnValues[column] = value;
+    const QModelIndex cell = index(row, column);
+    emit dataChanged(cell, cell);
+}
+
 void BaseSqlTableModel::select() {
     if (!m_bInitialized) {
         return;

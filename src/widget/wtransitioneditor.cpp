@@ -1,6 +1,7 @@
 #include "widget/wtransitioneditor.h"
 
 #include <QDoubleSpinBox>
+#include <QFontMetricsF>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -14,6 +15,7 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "control/controlobject.h"
 #include "control/controlproxy.h"
@@ -24,6 +26,7 @@
 #include "mixer/playermanager.h"
 #include "moc_wtransitioneditor.cpp"
 #include "skin/legacy/skincontext.h"
+#include "track/beats.h"
 #include "track/cue.h"
 #include "util/db/dbconnectionpooled.h"
 #include "waveform/renderers/waveformoverviewrenderer.h"
@@ -54,12 +57,36 @@ constexpr double kMinAnchorMoveSeconds = 0.01;
 // click (which auditions from the clicked point) rather than a drag; body
 // drags only start changing the value beyond this distance.
 constexpr double kClickDragThresholdPx = 4.0;
+// Layout of the hint text band at the top of the view and of the beat
+// ruler strips above the outgoing lane and below the incoming lane.
+constexpr double kHintBandPx = 20.0;
+constexpr double kRulerHeightPx = 14.0;
+constexpr double kRulerTickPx = 4.0;
+constexpr double kRulerTallTickPx = 7.0;
+// Ruler density guard: ticks thin out to every 4th and then every 16th
+// beat once the drawn ticks would crowd below the tick spacing minimum;
+// beat-count labels need at least the label spacing between labeled ticks.
+constexpr double kMinBeatTickSpacingPx = 3.0;
+constexpr double kMinBeatLabelSpacingPx = 24.0;
+constexpr int kRulerLabelFontPx = 9;
+// Hard cap on drawn ticks per ruler, a safety net against degenerate
+// beatgrids at extreme zoom-out.
+constexpr int kMaxRulerTicks = 10000;
+// Ephemeral value readout bubble near the cursor during value drags.
+constexpr double kBubbleOffsetPx = 12.0;
+constexpr double kBubblePaddingXPx = 6.0;
+constexpr double kBubblePaddingYPx = 3.0;
+constexpr double kBubbleRadiusPx = 4.0;
+constexpr int kBubbleFontPx = 10;
 
 // Headphone preview: seconds of context played before the transition
 // region and after it, and the volume ramp update interval.
 constexpr double kPreviewLeadInSeconds = 5.0;
 constexpr double kPreviewTailSeconds = 5.0;
 constexpr int kPreviewTickIntervalMs = 30;
+// Debounce interval for queue row changes: the synchronous track fetch and
+// waveform render only run once the selection has settled for this long.
+constexpr int kQueueRowLoadDelayMs = 50;
 // Mirrors AutoDJProcessor's transition preference, used when the entry has
 // no override.
 const QString kAutoDjPreferenceGroup = QStringLiteral("[Auto DJ]");
@@ -78,6 +105,8 @@ const QColor kOutroHandleColor(0xff, 0x8c, 0x00);
 const QColor kIntroHandleColor(0x2e, 0xd5, 0x73);
 const QColor kHintTextColor(0xa0, 0xa0, 0xa0);
 const QColor kPlayheadColor(0xff, 0xff, 0xff, 0xc8);
+const QColor kBubbleColor(0x20, 0x20, 0x20, 0xdc);
+const QColor kBubbleBorderColor(0x70, 0x70, 0x70);
 
 // Stop overlay button shown in the view's top-right corner while a preview
 // is active.
@@ -382,8 +411,25 @@ void WTransitionOverlapView::setPlayheadWallSeconds(
     if (m_playheadWallSeconds == wallSeconds) {
         return;
     }
+    const std::optional<double> oldWallSeconds = m_playheadWallSeconds;
     m_playheadWallSeconds = wallSeconds;
-    update();
+    if (oldWallSeconds.has_value() && wallSeconds.has_value()) {
+        // Only the playhead moved while the rest of the scene is static:
+        // repaint just the union of the old and the new playhead columns
+        // instead of the whole widget. This runs at the preview tick rate.
+        // Qt clips the paintEvent to the update region automatically.
+        const auto playheadColumn = [this](double wall) {
+            const int x = static_cast<int>(std::floor(wallClockToX(wall)));
+            // A few px of margin cover the 1 px pen plus antialiasing.
+            return QRect(x - 2, 0, 5, height());
+        };
+        update(playheadColumn(*oldWallSeconds)
+                        .united(playheadColumn(*wallSeconds)));
+    } else {
+        // The playhead appeared or disappeared together with other preview
+        // state changes: repaint everything.
+        update();
+    }
 }
 
 void WTransitionOverlapView::setPreviewActive(bool active) {
@@ -450,16 +496,27 @@ double WTransitionOverlapView::xToWallClock(double x) const {
 }
 
 QRectF WTransitionOverlapView::outgoingLaneRect() const {
-    // A small band at the top is reserved for the hint text.
-    const double top = 20.0;
+    // A small band at the top is reserved for the hint text, followed by
+    // the outgoing beat ruler; the incoming beat ruler takes the strip
+    // below the incoming lane.
+    const double top = kHintBandPx + kRulerHeightPx;
     const double laneGap = 6.0;
-    const double laneHeight = (height() - top - 8.0 - laneGap) / 2.0;
+    const double laneHeight =
+            (height() - top - kRulerHeightPx - 2.0 - laneGap) / 2.0;
     return QRectF(0, top, width(), laneHeight);
 }
 
 QRectF WTransitionOverlapView::incomingLaneRect() const {
     const QRectF outLane = outgoingLaneRect();
     return QRectF(0, outLane.bottom() + 6.0, width(), outLane.height());
+}
+
+QRectF WTransitionOverlapView::outgoingRulerRect() const {
+    return QRectF(0, kHintBandPx, width(), kRulerHeightPx);
+}
+
+QRectF WTransitionOverlapView::incomingRulerRect() const {
+    return QRectF(0, incomingLaneRect().bottom(), width(), kRulerHeightPx);
 }
 
 QPointF WTransitionOverlapView::outroStartHandlePos() const {
@@ -590,6 +647,200 @@ void WTransitionOverlapView::drawEnvelopes(QPainter* pPainter) const {
     }
 }
 
+void WTransitionOverlapView::drawBeatRuler(QPainter* pPainter,
+        const QRectF& ruler,
+        const TrackPointer& pTrack,
+        double trackZeroWall,
+        double durationSeconds,
+        double anchorTrackSeconds,
+        bool countDown,
+        bool ticksUp,
+        BeatRulerCache* pCache) const {
+    if (!pTrack || durationSeconds <= 0) {
+        return;
+    }
+    const mixxx::BeatsPointer pBeats = pTrack->getBeats();
+    if (!pBeats) {
+        return;
+    }
+    const mixxx::audio::SampleRate sampleRate = pTrack->getSampleRate();
+    if (!sampleRate.isValid()) {
+        return;
+    }
+
+    // Beat 0: the beatgrid beat nearest to the transition moment of this
+    // side (the outro end / the intro start). The lookup and the iterator
+    // arithmetic walk the beat marker vector, so both are cached and only
+    // recomputed when the beats object or the anchor changes (e.g. a cue
+    // drag), not on every paint.
+    if (pCache->pBeats != pBeats ||
+            pCache->anchorSeconds != anchorTrackSeconds) {
+        const mixxx::audio::FramePos anchorBeat = pBeats->findClosestBeat(
+                mixxx::audio::FramePos(anchorTrackSeconds * sampleRate));
+        if (!anchorBeat.isValid()) {
+            return;
+        }
+        pCache->pBeats = pBeats;
+        pCache->anchorSeconds = anchorTrackSeconds;
+        pCache->anchorBeatPosition = anchorBeat;
+        pCache->anchorIt = pBeats->iteratorFrom(anchorBeat);
+        pCache->startTrackSeconds = std::numeric_limits<double>::quiet_NaN();
+        pCache->startIt.reset();
+    }
+
+    // Visible wall window converted to track time, clamped to the track's
+    // extent (the beatgrid extends beyond the track on both sides).
+    const double viewRightWallSeconds = m_viewLeftWallSeconds +
+            std::max(1, width()) * m_secondsPerPixel;
+    const double trackStartSeconds =
+            std::max(0.0, m_viewLeftWallSeconds - trackZeroWall);
+    const double trackEndSeconds = std::min(
+            durationSeconds, viewRightWallSeconds - trackZeroWall);
+    if (trackEndSeconds <= trackStartSeconds) {
+        return;
+    }
+
+    const mixxx::audio::FramePos endFrame(trackEndSeconds * sampleRate);
+    if (!pCache->startIt.has_value() ||
+            pCache->startTrackSeconds != trackStartSeconds) {
+        pCache->startIt = pBeats->iteratorFrom(
+                mixxx::audio::FramePos(trackStartSeconds * sampleRate));
+        // Beat index relative to the anchor beat (negative before it).
+        pCache->startIndex = *pCache->startIt - *pCache->anchorIt;
+        pCache->startTrackSeconds = trackStartSeconds;
+    }
+    auto it = *pCache->startIt;
+    int index = pCache->startIndex;
+
+    // Density guard, estimated from the local beat length: thin the ticks
+    // out to every 4th, 16th, 64th, ... beat while the projected tick
+    // spacing stays below the minimum, so extreme zoom-out never draws
+    // sub-pixel ticks; drop the labels once the labeled ticks get too
+    // close. The step is capped to guard against degenerate beat lengths.
+    const double beatSpacingPx =
+            it.beatLengthFrames() / sampleRate / m_secondsPerPixel;
+    int tickStep = 1;
+    while (tickStep * beatSpacingPx < kMinBeatTickSpacingPx &&
+            tickStep < std::numeric_limits<int>::max() / 4) {
+        tickStep *= 4;
+    }
+    const bool drawLabels = std::max(4, tickStep) * beatSpacingPx >
+            kMinBeatLabelSpacingPx;
+
+    // Align the iterator to the tick step so the drawn subset stays on the
+    // anchor beat's 4/16 raster.
+    const int misalign = ((index % tickStep) + tickStep) % tickStep;
+    if (misalign != 0) {
+        it += tickStep - misalign;
+        index += tickStep - misalign;
+    }
+
+    pPainter->save();
+    QFont labelFont = pPainter->font();
+    labelFont.setPixelSize(kRulerLabelFontPx);
+    pPainter->setFont(labelFont);
+    const QPen tickPen(kHintTextColor, 1.0);
+    const QPen labelPen(kEnvelopeDimmedColor, 1.0);
+
+    // Ticks hug the lane edge: they grow up from the ruler's bottom for
+    // the ruler above the outgoing lane, down from its top for the ruler
+    // below the incoming lane. Labels sit beside their tick.
+    const double tickBase = ticksUp ? ruler.bottom() : ruler.top();
+    const double tickDirection = ticksUp ? -1.0 : 1.0;
+    int drawn = 0;
+    while (*it <= endFrame && drawn++ < kMaxRulerTicks) {
+        const double beatWall = trackZeroWall + (*it).value() / sampleRate;
+        // Crisp 1 px ticks despite the painter's antialiasing.
+        const double x = std::round(wallClockToX(beatWall)) + 0.5;
+        const bool tall = index % 4 == 0;
+        const double tickLength = tall ? kRulerTallTickPx : kRulerTickPx;
+        pPainter->setPen(tickPen);
+        pPainter->drawLine(QPointF(x, tickBase),
+                QPointF(x, tickBase + tickDirection * tickLength));
+        if (tall && drawLabels) {
+            // Counting is anchored to the transition: the outgoing side
+            // counts down toward beat 0 at the outro end, the incoming
+            // side counts up from beat 0 at the intro start. Beats past
+            // the anchor on the counted-out side get ticks only.
+            const int label = countDown ? -index : index;
+            if (label >= 0) {
+                pPainter->setPen(labelPen);
+                pPainter->drawText(
+                        QRectF(x + 3.0, ruler.top(), 40.0, ruler.height()),
+                        Qt::AlignLeft | Qt::AlignVCenter,
+                        QString::number(label));
+            }
+        }
+        it += tickStep;
+        index += tickStep;
+    }
+    pPainter->restore();
+}
+
+QString WTransitionOverlapView::dragBubbleText() const {
+    switch (m_dragTarget) {
+    case DragTarget::OutroStartHandle:
+        // A dot: the readout is the resulting fade-out length.
+        return tr("Fade: %1 s")
+                .arg(m_outroEndSeconds - m_outroStartSeconds, 0, 'f', 1);
+    case DragTarget::IntroEndHandle:
+        // D dot: the readout is the resulting fade-in length.
+        return tr("Fade: %1 s")
+                .arg(m_introEndSeconds - m_introStartSeconds, 0, 'f', 1);
+    case DragTarget::OutroEndHandle:
+    case DragTarget::IntroStartHandle:
+    case DragTarget::IncomingBody: {
+        if (m_dragTarget == DragTarget::IncomingBody && !m_dragValueChanged) {
+            // Still within the click threshold: nothing is being edited.
+            return QString();
+        }
+        // The readout is the live spacing v, phrased like the readout
+        // label below the view.
+        const double value = derivedValueSeconds();
+        if (value > 0) {
+            return tr("Overlap: %1 s").arg(value, 0, 'f', 1);
+        }
+        if (value < 0) {
+            return tr("Gap: %1 s").arg(-value, 0, 'f', 1);
+        }
+        return tr("Cut");
+    }
+    default:
+        return QString();
+    }
+}
+
+void WTransitionOverlapView::drawDragBubble(QPainter* pPainter) const {
+    const QString text = dragBubbleText();
+    if (text.isEmpty()) {
+        return;
+    }
+    pPainter->save();
+    QFont bubbleFont = pPainter->font();
+    bubbleFont.setPixelSize(kBubbleFontPx);
+    pPainter->setFont(bubbleFont);
+    const QFontMetricsF metrics(bubbleFont);
+    const QSizeF textSize = metrics.size(Qt::TextSingleLine, text);
+    // Offset up-right from the cursor, clamped inside the widget so the
+    // readout stays visible near the edges.
+    QRectF bubble(m_dragCursorPos.x() + kBubbleOffsetPx,
+            m_dragCursorPos.y() - kBubbleOffsetPx - textSize.height() -
+                    2.0 * kBubblePaddingYPx,
+            textSize.width() + 2.0 * kBubblePaddingXPx,
+            textSize.height() + 2.0 * kBubblePaddingYPx);
+    bubble.moveLeft(std::clamp(
+            bubble.left(), 0.0, std::max(0.0, width() - bubble.width())));
+    bubble.moveTop(std::clamp(
+            bubble.top(), 0.0, std::max(0.0, height() - bubble.height())));
+    pPainter->setPen(QPen(kBubbleBorderColor, 1.0));
+    pPainter->setBrush(kBubbleColor);
+    pPainter->drawRoundedRect(bubble, kBubbleRadiusPx, kBubbleRadiusPx);
+    pPainter->setBrush(Qt::NoBrush);
+    pPainter->setPen(kHintTextColor);
+    pPainter->drawText(bubble, Qt::AlignCenter, text);
+    pPainter->restore();
+}
+
 void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
     Q_UNUSED(pEvent);
     QPainter painter(this);
@@ -615,6 +866,27 @@ void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
             m_incomingDurationSeconds,
             m_incomingTrackZeroWall,
             tr("No waveform, analyze the track in the library"));
+
+    // Beat rulers: the outgoing ruler counts down to beat 0 at the outro
+    // end, the incoming ruler counts up from beat 0 at the intro start.
+    drawBeatRuler(&painter,
+            outgoingRulerRect(),
+            m_pOutgoingTrack,
+            m_outgoingTrackZeroWall,
+            m_outgoingDurationSeconds,
+            m_outroEndSeconds,
+            true /* countDown */,
+            true /* ticksUp */,
+            &m_outgoingRulerCache);
+    drawBeatRuler(&painter,
+            incomingRulerRect(),
+            m_pIncomingTrack,
+            m_incomingTrackZeroWall,
+            m_incomingDurationSeconds,
+            m_introStartSeconds,
+            false /* countDown */,
+            false /* ticksUp */,
+            &m_incomingRulerCache);
 
     // Shade the overlap between the intro start and the outro end, or the
     // true-silence gap between them for negative spacing. Both regions are
@@ -650,7 +922,7 @@ void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
 
     painter.setPen(kHintTextColor);
     if (!m_hasOverride) {
-        painter.drawText(QRectF(0, 0, width(), outLane.top()),
+        painter.drawText(QRectF(0, 0, width(), kHintBandPx),
                 Qt::AlignCenter,
                 tr("Using global transition"));
     }
@@ -677,6 +949,10 @@ void WTransitionOverlapView::paintEvent(QPaintEvent* pEvent) {
                 Qt::AlignVCenter | Qt::AlignLeft,
                 tr("Stop"));
     }
+
+    // Ephemeral value readout near the cursor while a drag edits the
+    // spacing or a fade length; it disappears on release.
+    drawDragBubble(&painter);
 }
 
 WTransitionOverlapView::DragTarget WTransitionOverlapView::hitTest(
@@ -805,6 +1081,7 @@ void WTransitionOverlapView::mousePressEvent(QMouseEvent* pEvent) {
     m_dragTarget = target;
     m_dragValueChanged = false;
     m_dragStartX = pEvent->position().x();
+    m_dragCursorPos = pEvent->position();
     // Freeze the scale for the whole drag; wheel zoom is ignored while a
     // drag is running.
     m_dragSecondsPerPixel = m_secondsPerPixel;
@@ -832,6 +1109,8 @@ void WTransitionOverlapView::mousePressEvent(QMouseEvent* pEvent) {
         // move past the click threshold, so a plain click stays a click
         // (audition) instead of becoming an edit.
     }
+    // Show the drag readout bubble right away for handle drags.
+    update();
 }
 
 void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
@@ -845,6 +1124,9 @@ void WTransitionOverlapView::mouseMoveEvent(QMouseEvent* pEvent) {
         updateHoverCursor(pEvent->position());
         return;
     }
+
+    // The drag readout bubble follows the cursor.
+    m_dragCursorPos = pEvent->position();
 
     const double deltaSeconds =
             (pEvent->position().x() - m_dragStartX) * m_dragSecondsPerPixel;
@@ -1126,6 +1408,8 @@ WTransitionEditor::WTransitionEditor(QWidget* pParent,
           m_pPlayerManager(pPlayerManager),
           m_pModel(pLibrary ? pLibrary->autoDJTableModel() : nullptr),
           m_row(-1),
+          m_pRowLoadTimer(nullptr),
+          m_pendingRow(-1),
           m_previewState(PreviewState::Inactive),
           m_previewGeneration(0),
           m_previewPendingLoads(0),
@@ -1165,6 +1449,14 @@ WTransitionEditor::WTransitionEditor(QWidget* pParent,
 
     m_pPreviewTimer = new QTimer(this);
     m_pPreviewTimer->setInterval(kPreviewTickIntervalMs);
+
+    m_pRowLoadTimer = new QTimer(this);
+    m_pRowLoadTimer->setSingleShot(true);
+    m_pRowLoadTimer->setInterval(kQueueRowLoadDelayMs);
+    connect(m_pRowLoadTimer,
+            &QTimer::timeout,
+            this,
+            &WTransitionEditor::loadPendingQueueRow);
 
     auto* pControlRow = new QWidget(m_pEditorPage);
     auto* pBottomRow = new QHBoxLayout(pControlRow);
@@ -1251,6 +1543,9 @@ WTransitionEditor::WTransitionEditor(QWidget* pParent,
 }
 
 WTransitionEditor::~WTransitionEditor() {
+    // The timer is a child of this widget and dies with it, but stop it
+    // explicitly so a pending deferred row load can never fire mid-teardown.
+    m_pRowLoadTimer->stop();
     stopPreview();
 }
 
@@ -1274,6 +1569,7 @@ void WTransitionEditor::setQueueRow(int row) {
     if (rowCount <= 0) {
         // The queue is truly empty (or there is no model at all): only now
         // does the editor fall back to the placeholder.
+        m_pRowLoadTimer->stop();
         stopPreview();
         m_row = -1;
         m_pOutgoingTrack.reset();
@@ -1284,9 +1580,10 @@ void WTransitionEditor::setQueueRow(int row) {
         return;
     }
     if (row < 0) {
-        if (m_row >= 0) {
+        if (m_row >= 0 || m_pRowLoadTimer->isActive()) {
             // A transient selection clear while the queue still has rows:
-            // keep the last-rendered entry instead of blanking the editor.
+            // keep the last-rendered (or already requested) entry instead
+            // of blanking the editor.
             return;
         }
         // Nothing rendered yet but the queue has rows: never show an empty
@@ -1295,8 +1592,28 @@ void WTransitionEditor::setQueueRow(int row) {
     }
     row = std::min(row, rowCount - 1);
 
-    // Any (re)load invalidates a running preview, including the synchronous
-    // re-selection after a model reset on value commits.
+    // Any (re)load request invalidates a running preview.
+    stopPreview();
+    // Coalesce rapid row changes (held arrow keys in the queue): the
+    // synchronous track fetch and waveform render are deferred through the
+    // single-shot timer, which restarts on every change and fires once
+    // with the latest requested row. The whole content swap is deferred,
+    // so the previously rendered entry keeps painting consistently (its
+    // waveforms together with its envelope data) in the gap.
+    m_pendingRow = row;
+    m_pRowLoadTimer->start();
+}
+
+void WTransitionEditor::loadPendingQueueRow() {
+    const int rowCount = m_pModel ? m_pModel->rowCount() : 0;
+    if (rowCount <= 0) {
+        // The queue emptied while the load was pending.
+        setQueueRow(-1);
+        return;
+    }
+    // The queue may have shrunk while the load was pending; a preview may
+    // also have been started from the still-rendered previous entry.
+    const int row = std::min(m_pendingRow, rowCount - 1);
     stopPreview();
     m_row = row;
     const TrackPointer pIncoming = m_pModel->getTrack(m_pModel->index(row, 0));

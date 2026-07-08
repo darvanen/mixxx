@@ -335,7 +335,11 @@ class AutoDJProcessor : public QObject {
             double transitionTime);
     // Envelope mode: set the deck's channel volume from its fade-out ramp
     // (fromDeck) or fade-in ramp (toDeck) at the given play position.
-    void updateEnvelopeVolume(DeckAttributes* pDeck, double playPosition);
+    // durationSeconds is the deck's getEndSecond(), passed in so callers
+    // that already derived it do not compute it twice per tick.
+    void updateEnvelopeVolume(DeckAttributes* pDeck,
+            double playPosition,
+            double durationSeconds);
     void startGapTimer(DeckAttributes* pDeck, double gapSeconds);
     void cancelGapTimer();
     DeckAttributes* getLeftDeck();

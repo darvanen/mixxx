@@ -502,7 +502,13 @@ AutoDJProcessor::AutoDJError AutoDJProcessor::toggleAutoDJ(bool enable) {
             }
         }
 
-        m_coCrossfader.connectValueChanged(this, &AutoDJProcessor::crossfaderChanged);
+        if (!m_envelopeTransitions) {
+            // In envelope mode the decks are taken off the crossfader, so
+            // crossfaderChanged() would early-return anyway; skip the
+            // connection. The disable path disconnects unconditionally,
+            // which covers both cases.
+            m_coCrossfader.connectValueChanged(this, &AutoDJProcessor::crossfaderChanged);
+        }
 
         connect(pLeftDeck,
                 &DeckAttributes::playPositionChanged,
@@ -770,10 +776,14 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
     bool thisDeckPlaying = thisDeck->isPlaying();
     bool otherDeckPlaying = otherDeck->isPlaying();
 
+    // Duration of this deck's track, derived once per position update and
+    // shared with the envelope fade handling further below.
+    double thisDeckDuration = 0.0;
     if (m_envelopeTransitions) {
+        thisDeckDuration = getEndSecond(thisDeck);
         // Drive this deck's channel volume from its envelope ramps on every
         // position update. Decks outside any planned ramp sit at volume 1.
-        updateEnvelopeVolume(thisDeck, thisPlayPosition);
+        updateEnvelopeVolume(thisDeck, thisPlayPosition, thisDeckDuration);
     }
 
     // To switch out of ADJ_ENABLE_P1LOADED we wait for a playposition update
@@ -943,8 +953,7 @@ void AutoDJProcessor::playerPositionChanged(DeckAttributes* pAttributes,
             // The fade-out ramp itself is applied by updateEnvelopeVolume()
             // above; here we only start the toDeck at the spacing point and
             // stop the fromDeck at the outro end.
-            const double fromDeckDuration = getEndSecond(thisDeck);
-            const double posSecond = thisPlayPosition * fromDeckDuration;
+            const double posSecond = thisPlayPosition * thisDeckDuration;
             const double spacing = otherDeck->spacingSec;
             if (spacing > 0 && !otherDeckPlaying &&
                     posSecond >= thisDeck->fadeOutEndSec - spacing) {
@@ -1794,12 +1803,12 @@ void AutoDJProcessor::useFixedFadeTime(
     }
 }
 
-void AutoDJProcessor::updateEnvelopeVolume(DeckAttributes* pDeck, double playPosition) {
-    const double duration = getEndSecond(pDeck);
-    if (duration <= 0) {
+void AutoDJProcessor::updateEnvelopeVolume(
+        DeckAttributes* pDeck, double playPosition, double durationSeconds) {
+    if (durationSeconds <= 0) {
         return;
     }
-    const double posSecond = playPosition * duration;
+    const double posSecond = playPosition * durationSeconds;
     double volume;
     if (pDeck->isFromDeck) {
         // Fade out: 1 before the outro start, linear ramp to 0 at the outro
@@ -1903,7 +1912,7 @@ void AutoDJProcessor::playerTrackLoaded(DeckAttributes* pDeck, TrackPointer pTra
             // The freshly loaded deck is the pending toDeck: initialize its
             // channel volume from its fade-in ramp (0 while the ramp starts
             // later, 1 for a degenerate instant ramp).
-            updateEnvelopeVolume(pDeck, pDeck->playPosition());
+            updateEnvelopeVolume(pDeck, pDeck->playPosition(), duration);
         }
         // we are her in the relative domain 0..1
         if (!fromDeck->isPlaying() && fromDeck->playPosition() >= 1.0) {

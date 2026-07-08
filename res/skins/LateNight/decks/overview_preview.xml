@@ -1,0 +1,76 @@
+<!--
+Description:
+  Minimal overview waveform for the preview deck.
+  Copied from decks/overview.xml, stripped down to the played/unplayed
+  coloring and the intro/outro (POI) marks only: no main cue mark, no
+  hotcue marks (DefaultMark), no loop marks, no mark text/time labels.
+Variables:
+  Group
+  BgColor, SignalColor, PlayedOverlayColor, PlayPosColor, EndOfTrackColor,
+  SlipBorderOutlineColor, PassthroughLabelColor, IntroOutroColor,
+  OverviewFontSize, DimBrightThresholdOverview
+-->
+<Template>
+  <Overview>
+    <TooltipId>waveform_overview</TooltipId>
+    <Size>-1me,20me</Size>
+    <Group><Variable name="Group"/></Group>
+    <Connection>
+      <ConfigKey><Variable name="Group"/>,playposition</ConfigKey>
+    </Connection>
+    <BgColor><Variable name="BgColor"/></BgColor>
+    <SignalColor><Variable name="SignalColor"/></SignalColor>
+    <!-- Default colors are used for high/mid/low: blue/green/red -->
+    <SignalHighColor></SignalHighColor>
+    <SignalMidColor></SignalMidColor>
+    <SignalLowColor></SignalLowColor>
+    <SignalRGBHighColor></SignalRGBHighColor>
+    <SignalRGBMidColor></SignalRGBMidColor>
+    <SignalRGBLowColor></SignalRGBLowColor>
+    <PlayedOverlayColor><Variable name="PlayedOverlayColor"/></PlayedOverlayColor>
+    <PlayPosColor><Variable name="PlayPosColor"/></PlayPosColor>
+    <EndOfTrackColor><Variable name="EndOfTrackColor"/></EndOfTrackColor>
+    <SlipBorderOutlineColor><Variable name="SlipBorderOutlineColor"/></SlipBorderOutlineColor>
+    <PassthroughLabelColor><Variable name="PassthroughLabelColor"/></PassthroughLabelColor>
+    <LabelFontSize><Variable name="OverviewFontSize"/></LabelFontSize>
+    <DimBrightThreshold><Variable name="DimBrightThresholdOverview"/></DimBrightThreshold>
+    <!-- Intro: green, matching the transition editor's intro handles -->
+    <MarkRange>
+      <StartControl>intro_start_position</StartControl>
+      <EndControl>intro_end_position</EndControl>
+      <Color>#2ED573</Color>
+      <Opacity>0.3</Opacity>
+    </MarkRange>
+    <Mark>
+      <Control>intro_start_position</Control>
+      <Align>top|right</Align>
+      <Color>#2ED573</Color>
+      <TextColor>#FFFFFF</TextColor>
+    </Mark>
+    <Mark>
+      <Control>intro_end_position</Control>
+      <Align>top|left</Align>
+      <Color>#2ED573</Color>
+      <TextColor>#FFFFFF</TextColor>
+    </Mark>
+    <!-- Outro: orange, matching the transition editor's outro handles -->
+    <MarkRange>
+      <StartControl>outro_start_position</StartControl>
+      <EndControl>outro_end_position</EndControl>
+      <Color>#FF8C00</Color>
+      <Opacity>0.3</Opacity>
+    </MarkRange>
+    <Mark>
+      <Control>outro_start_position</Control>
+      <Align>top|right</Align>
+      <Color>#FF8C00</Color>
+      <TextColor>#FFFFFF</TextColor>
+    </Mark>
+    <Mark>
+      <Control>outro_end_position</Control>
+      <Align>top|left</Align>
+      <Color>#FF8C00</Color>
+      <TextColor>#FFFFFF</TextColor>
+    </Mark>
+  </Overview>
+</Template>

@@ -858,6 +858,32 @@ WEffectChainPresetButton::menu-indicator {
     #PreviewLabel { /* Placeholder */
       qproperty-alignment: 'AlignVCenter | AlignLeft';
     }
+
+/* Cover art + control column row */
+#PreviewArtControlsRow {
+  qproperty-layoutAlignment: 'AlignLeft | AlignTop';
+  }
+  #PreviewControlColumn {
+    qproperty-layoutAlignment: 'AlignLeft | AlignTop';
+    qproperty-layoutSpacing: 2;
+    /* small gap to the cover art */
+    margin-left: 3px;
+    }
+    #PreviewPlayPoiRow {
+      qproperty-layoutAlignment: 'AlignLeft | AlignVCenter';
+      qproperty-layoutSpacing: 2;
+    }
+    #PreviewBpmControls,
+    #PreviewPoiControls {
+      qproperty-layoutAlignment: 'AlignLeft | AlignTop';
+      qproperty-layoutSpacing: 2;
+    }
+    #PreviewBpmScaleRow,
+    #PreviewPoiIntroRow,
+    #PreviewPoiOutroRow {
+      qproperty-layoutAlignment: 'AlignLeft | AlignTop';
+      qproperty-layoutSpacing: 2;
+    }
 /************** PreviewDeck ***************************************************/
 /*********** layout margins & paddings of individual sections ******************
 *******************************************************************************/

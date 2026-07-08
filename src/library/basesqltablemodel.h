@@ -98,6 +98,14 @@ class BaseSqlTableModel : public BaseTrackTableModel {
             QStringList tableColumns,
             QSharedPointer<BaseTrackCache> trackSource);
 
+    /// Writes a single table-column cell of the cached result set and emits
+    /// dataChanged() for it. A lightweight alternative to select() when a
+    /// DAO write changed exactly one cell: the full rebuild removes and
+    /// reinserts all rows, which costs milliseconds and drops the selection
+    /// in every attached view. Only table columns can be written this way;
+    /// track-source columns are refreshed through BaseTrackCache.
+    void setTableColumnValue(int row, int column, const QVariant& value);
+
     virtual void initSortColumnMapping();
 
     TrackCollectionManager* const m_pTrackCollectionManager;

@@ -32,7 +32,7 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
           m_pAutoDJTableModel(nullptr),
           m_pQueueDelegate(nullptr),
           m_rowToRestore(-1),
-          m_inModelReset(false) {
+          m_selectionRestorePending(false) {
     // Hardcoded so the header is readable on the dark skin backgrounds;
     // proper skin theming comes later.
     m_pHeaderLabel->setStyleSheet(QStringLiteral(
@@ -95,24 +95,32 @@ WAutoDJQueue::WAutoDJQueue(QWidget* pParent,
                     &QItemSelectionModel::currentRowChanged,
                     this,
                     [this](const QModelIndex& current, const QModelIndex&) {
-                        if (m_inModelReset) {
-                            // Transient changes during a model reset are
-                            // handled by slotModelReset(), which emits once
-                            // at the end.
+                        if (m_selectionRestorePending) {
+                            // Transient changes during a model rebuild are
+                            // handled by restoreCurrentRow(), which emits
+                            // once at the end.
                             return;
                         }
                         emit currentQueueRowChanged(
                                 current.isValid() ? current.row() : -1);
                     });
         }
+        // The shared model is rebuilt through select() (all rows removed,
+        // then the new result inserted), which drops the view's current
+        // row. Note: BaseSqlTableModel never emits modelReset, so the
+        // rebuild has to be tracked through the row signals.
         connect(m_pAutoDJTableModel,
-                &QAbstractItemModel::modelAboutToBeReset,
+                &QAbstractItemModel::rowsAboutToBeRemoved,
                 this,
-                &WAutoDJQueue::slotModelAboutToBeReset);
+                &WAutoDJQueue::slotRowsAboutToBeRemoved);
         connect(m_pAutoDJTableModel,
-                &QAbstractItemModel::modelReset,
+                &QAbstractItemModel::rowsInserted,
                 this,
-                &WAutoDJQueue::slotModelReset);
+                &WAutoDJQueue::slotRowsInserted);
+        connect(m_pAutoDJTableModel,
+                &QAbstractItemModel::rowsRemoved,
+                this,
+                &WAutoDJQueue::slotRowsRemoved);
         // Never-empty selection: the transition editor mirrors the current
         // queue entry, so make one current right away if the queue already
         // has rows.
@@ -186,20 +194,58 @@ int WAutoDJQueue::currentQueueRow() const {
     return current.isValid() ? current.row() : -1;
 }
 
-void WAutoDJQueue::slotModelAboutToBeReset() {
+void WAutoDJQueue::slotRowsAboutToBeRemoved() {
+    if (m_selectionRestorePending) {
+        return;
+    }
+    // A removal starts a rebuild (select() removes all rows before it
+    // reinserts the new result): remember the current row and suppress the
+    // transient currentRowChanged emissions until the rebuild is over.
     m_rowToRestore = currentQueueRow();
-    m_inModelReset = true;
+    m_selectionRestorePending = true;
 }
 
-void WAutoDJQueue::slotModelReset() {
-    m_inModelReset = false;
+void WAutoDJQueue::slotRowsInserted() {
+    if (!m_selectionRestorePending) {
+        // Rows appeared without a preceding removal: the queue went from
+        // empty to non-empty. Enforce the never-empty selection invariant
+        // through the same restore path (no remembered row, so it falls
+        // back to row 0).
+        m_rowToRestore = -1;
+        m_selectionRestorePending = true;
+    }
+    // The rebuild's reinsertion has happened; restore now, after the
+    // insertion, never between the removal and the insertion.
+    restoreCurrentRow();
+}
+
+void WAutoDJQueue::slotRowsRemoved() {
+    if (!m_selectionRestorePending) {
+        return;
+    }
+    // Within a clearRows()+replaceRows() rebuild the matching insertion
+    // has not fired yet, but a select() with an empty result ends with
+    // this removal. Defer the decision until the rebuild (which runs
+    // synchronously) has finished; if slotRowsInserted() has restored the
+    // selection by then, the deferred call is a no-op.
+    QMetaObject::invokeMethod(this,
+            &WAutoDJQueue::restoreCurrentRow,
+            Qt::QueuedConnection);
+}
+
+void WAutoDJQueue::restoreCurrentRow() {
+    if (!m_selectionRestorePending) {
+        // Already restored by the rowsInserted of the same rebuild.
+        return;
+    }
     if (!m_pAutoDJTableModel) {
+        m_selectionRestorePending = false;
         return;
     }
     int row = currentQueueRow();
     QItemSelectionModel* pSelectionModel = m_pTrackTableView->selectionModel();
     if (row < 0 && pSelectionModel) {
-        // The reset cleared the selection; restore the previously current
+        // The rebuild cleared the selection; restore the previously current
         // row (clamped to the new row count). Never leave the queue without
         // a current row while it has entries: without a remembered row fall
         // back to the first one.
@@ -208,17 +254,17 @@ void WAutoDJQueue::slotModelReset() {
             row = m_rowToRestore >= 0
                     ? std::min(m_rowToRestore, rowCount - 1)
                     : 0;
-            // Suppress the emission from setCurrentIndex(); we emit exactly
-            // once below.
-            m_inModelReset = true;
+            // m_selectionRestorePending is still set, so the emission from
+            // setCurrentIndex() stays suppressed; we emit exactly once
+            // below.
             pSelectionModel->setCurrentIndex(
                     m_pAutoDJTableModel->index(row, 0),
                     QItemSelectionModel::ClearAndSelect |
                             QItemSelectionModel::Rows);
-            m_inModelReset = false;
         }
     }
     m_rowToRestore = -1;
+    m_selectionRestorePending = false;
     // Emitted even if the row number did not change: the model contents
     // may have, so listeners need to reload the entry.
     emit currentQueueRowChanged(row);

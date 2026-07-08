@@ -3,9 +3,11 @@
 #include <QElapsedTimer>
 #include <QImage>
 #include <QWidget>
+#include <limits>
 #include <optional>
 
 #include "preferences/usersettings.h"
+#include "track/beats.h"
 #include "track/track.h"
 #include "widget/wbasewidget.h"
 
@@ -59,6 +61,12 @@ class QTimer;
 /// A plain click (press+release without movement, not on a handle dot) in
 /// either lane requests an audition of the transition from the clicked
 /// wall-clock point via auditionRequested().
+///
+/// A thin beat ruler strip above the outgoing lane and below the incoming
+/// lane shows each track's beatgrid; beat 0 is the beat nearest to the
+/// transition moment of that side (outro end / intro start). While a drag
+/// edits the spacing or a fade length, an ephemeral bubble near the cursor
+/// shows the live value.
 class WTransitionOverlapView : public QWidget {
     Q_OBJECT
   public:
@@ -177,6 +185,10 @@ class WTransitionOverlapView : public QWidget {
     void beginPan(const QPointF& pos);
     QRectF outgoingLaneRect() const;
     QRectF incomingLaneRect() const;
+    // Beat ruler strips above the outgoing lane and below the incoming
+    // lane.
+    QRectF outgoingRulerRect() const;
+    QRectF incomingRulerRect() const;
     // Positions of the four envelope handle dots in widget coordinates.
     QPointF outroStartHandlePos() const;
     QPointF outroEndHandlePos() const;
@@ -193,6 +205,45 @@ class WTransitionOverlapView : public QWidget {
             double laneOriginWallSeconds,
             const QString& emptyText) const;
     void drawEnvelopes(QPainter* pPainter) const;
+    /// Per-ruler cache of the beat anchor lookups: findClosestBeat() and
+    /// the iterator arithmetic walk the beat marker vector (O(beats) for
+    /// variable-tempo beatmaps), so their results are reused across paints
+    /// and only recomputed when the beats object, the anchor (e.g. a cue
+    /// drag) or the visible window changes.
+    struct BeatRulerCache {
+        // Key: the beats object identity and the anchor position. The
+        // BeatsPointer also keeps the Beats object (which the cached
+        // iterators reference) alive.
+        mixxx::BeatsPointer pBeats;
+        double anchorSeconds = 0.0;
+        // The beatgrid beat nearest to the anchor and its iterator.
+        mixxx::audio::FramePos anchorBeatPosition;
+        std::optional<mixxx::Beats::ConstIterator> anchorIt;
+        // Iteration start of the last paint, keyed by the track-time start
+        // of the visible window; a static view reuses it as-is.
+        double startTrackSeconds = std::numeric_limits<double>::quiet_NaN();
+        std::optional<mixxx::Beats::ConstIterator> startIt;
+        int startIndex = 0;
+    };
+
+    /// Draws the beatgrid ticks of one track into its ruler strip. Beat 0
+    /// is the beatgrid beat nearest to anchorTrackSeconds; countDown makes
+    /// the labels count down toward beat 0 (outgoing side) instead of up
+    /// from it (incoming side); ticksUp grows the ticks from the ruler's
+    /// bottom edge (for the ruler sitting above its lane).
+    void drawBeatRuler(QPainter* pPainter,
+            const QRectF& ruler,
+            const TrackPointer& pTrack,
+            double trackZeroWall,
+            double durationSeconds,
+            double anchorTrackSeconds,
+            bool countDown,
+            bool ticksUp,
+            BeatRulerCache* pCache) const;
+    /// Text of the ephemeral drag readout bubble; empty when no bubble is
+    /// to be shown.
+    QString dragBubbleText() const;
+    void drawDragBubble(QPainter* pPainter) const;
 
     TrackPointer m_pOutgoingTrack;
     TrackPointer m_pIncomingTrack;
@@ -256,8 +307,15 @@ class WTransitionOverlapView : public QWidget {
     // an audition instead of editing anything.
     bool m_pressIsClickCandidate;
     QPointF m_pressPos;
+    // Last cursor position of an active drag; anchors the ephemeral value
+    // readout bubble.
+    QPointF m_dragCursorPos;
 
     std::optional<double> m_playheadWallSeconds;
+
+    // Beat ruler caches, written from within the const paint path.
+    mutable BeatRulerCache m_outgoingRulerCache;
+    mutable BeatRulerCache m_incomingRulerCache;
 
     // A preview session is active: show the Stop overlay button and let
     // Esc stop the preview.
@@ -296,7 +354,10 @@ class WTransitionEditor : public QWidget, public WBaseWidget {
     /// A negative row is a transient "no selection": the editor keeps its
     /// last-rendered entry while the queue still has rows and only shows
     /// the placeholder when the queue is truly empty. An out-of-range row
-    /// is clamped to the last row.
+    /// is clamped to the last row. The track fetch and waveform rendering
+    /// are deferred through a short single-shot timer so rapid row changes
+    /// (held arrow keys in the queue) coalesce into one load of the latest
+    /// requested row; the previous entry keeps rendering in the gap.
     void setQueueRow(int row);
 
   protected:
@@ -317,6 +378,9 @@ class WTransitionEditor : public QWidget, public WBaseWidget {
     void slotPreviewClicked();
     void slotPreviewTick();
     void slotAuditionRequested(double wallSeconds);
+    /// Fires when the row load debounce timer expires: performs the actual
+    /// track fetch and waveform load for the latest requested queue row.
+    void loadPendingQueueRow();
 
   private:
     // Per-preview-deck control handles, created lazily once the preview
@@ -374,6 +438,11 @@ class WTransitionEditor : public QWidget, public WBaseWidget {
     // Owned by the AutoDJProcessor, we do NOT take ownership.
     PlaylistTableModel* m_pModel;
     int m_row;
+    // Deferred queue row loading: setQueueRow() only records the request
+    // and (re)starts this single-shot timer, so rapid row changes coalesce
+    // into one synchronous track fetch and waveform render.
+    QTimer* m_pRowLoadTimer;
+    int m_pendingRow;
     TrackPointer m_pOutgoingTrack;
     TrackPointer m_pIncomingTrack;
     QImage m_outgoingOverview;

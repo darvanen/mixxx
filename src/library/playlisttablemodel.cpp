@@ -1,11 +1,14 @@
 #include "library/playlisttablemodel.h"
 
+#include <algorithm>
+
 #include "library/dao/playlistdao.h"
 #include "library/dao/trackschema.h"
 #include "library/queryutil.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
 #include "moc_playlisttablemodel.cpp"
+#include "util/assert.h"
 
 namespace {
 
@@ -409,7 +412,10 @@ std::optional<double> PlaylistTableModel::getTransitionTimeForRow(int row) const
     if (!ok) {
         return std::nullopt;
     }
-    return seconds;
+    // Defensive clamp: the raw REAL from the database flows into QTimer
+    // interval casts and other arithmetic, so an absurd pre-seeded value
+    // must not propagate. Matches the transition editor's +/-600 s range.
+    return std::clamp(seconds, -600.0, 600.0);
 }
 
 bool PlaylistTableModel::isColumnInternal(int column) {
@@ -448,8 +454,19 @@ void PlaylistTableModel::setTransitionTimeForRow(int row, std::optional<double> 
         // No value reverts to the global transition time.
         playlistDao.clearTrackTransitionTime(m_iPlaylistId, position);
     }
-    // Refresh the view so the edited value is reflected immediately.
-    select();
+    // Update just the edited cell in place so the change is reflected
+    // immediately. A full select() would remove and reinsert every row,
+    // which costs milliseconds and drops the selection in all attached
+    // views.
+    const int transitionColumn =
+            fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_TRANSITIONTIME);
+    VERIFY_OR_DEBUG_ASSERT(transitionColumn >= 0) {
+        select();
+        return;
+    }
+    setTableColumnValue(row,
+            transitionColumn,
+            seconds.has_value() ? QVariant(*seconds) : QVariant());
 }
 
 TrackModel::Capabilities PlaylistTableModel::getCapabilities() const {
