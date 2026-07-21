@@ -82,6 +82,16 @@ class Library: public QObject {
     /// or nullptr if the Auto DJ feature is not available.
     PlaylistTableModel* autoDJTableModel() const;
 
+    /// The persistent Shortlist model, backed by a reserved hidden playlist
+    /// (PLHT_SHORTLIST). Owned by the Library. nullptr if it could not be
+    /// created.
+    PlaylistTableModel* shortlistTableModel() const;
+    /// The playlist id of the reserved hidden Shortlist playlist, or
+    /// kInvalidPlaylistId if it could not be created.
+    int shortlistPlaylistId() const {
+        return m_shortlistPlaylistId;
+    }
+
     bool isTrackIdInCurrentLibraryView(const TrackId& trackId);
 
     int getTrackTableRowHeight() const {
@@ -208,6 +218,11 @@ class Library: public QObject {
     parented_ptr<CrateFeature> m_pCrateFeature;
     parented_ptr<BrowseFeature> m_pBrowseFeature;
     parented_ptr<AnalysisFeature> m_pAnalysisFeature;
+    // Persistent Shortlist: a reserved hidden playlist plus its own model,
+    // owned by the Library so the side-panel Shortlist tab and the
+    // library-table double-click both share one instance.
+    parented_ptr<PlaylistTableModel> m_pShortlistTableModel;
+    int m_shortlistPlaylistId;
     QFont m_trackTableFont;
     int m_iTrackTableRowHeight;
     bool m_editMetadataSelectedClick;

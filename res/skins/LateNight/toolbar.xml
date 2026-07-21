@@ -88,6 +88,15 @@
             <SetVariable name="ConfigKey">[Skin],show_microphones</SetVariable>
           </Template>
 
+          <Template src="skins:LateNight/controls/button_2state_persist.xml">
+            <SetVariable name="TooltipId">show_panel</SetVariable>
+            <SetVariable name="ObjectName">GuiToggleButton</SetVariable>
+            <SetVariable name="Size">61f,20f</SetVariable>
+            <SetVariable name="state_0_text">QUEUE</SetVariable>
+            <SetVariable name="state_1_text">QUEUE</SetVariable>
+            <SetVariable name="ConfigKey">[Shortlist],show_panel</SetVariable>
+          </Template>
+
         </Children>
         <Connection>
           <ConfigKey>[Skin],show_maximized_library</ConfigKey>

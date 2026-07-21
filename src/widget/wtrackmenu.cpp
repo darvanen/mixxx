@@ -18,6 +18,7 @@
 #include "library/dlgtrackinfo.h"
 #include "library/dlgtrackinfomulti.h"
 #include "library/dlgtrackmetadataexport.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/externaltrackcollection.h"
 #include "library/library.h"
 #include "library/trackcollection.h"
@@ -1638,9 +1639,21 @@ void WTrackMenu::addSelectionToPlaylist(int iPlaylistId) {
         }
     }
 
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+            this,
+            trackIds,
+            iPlaylistId,
+            playlistDao,
+            playlistDao.getPlaylistName(iPlaylistId));
+    if (result.cancelled) {
+        return;
+    }
+
     // TODO(XXX): Care whether the append succeeded.
     m_pLibrary->trackCollectionManager()->unhideTracks(trackIds);
-    playlistDao.appendTracksToPlaylist(trackIds, iPlaylistId);
+    if (!result.tracksToAdd.isEmpty()) {
+        playlistDao.appendTracksToPlaylist(result.tracksToAdd, iPlaylistId);
+    }
 }
 
 void WTrackMenu::slotPopulateCrateMenu() {
@@ -1746,10 +1759,31 @@ void WTrackMenu::updateSelectionCrates(QWidget* pWidget) {
                               .createEmptyCrate();
         }
         if (crateId.isValid()) {
+            // Elaborated type specifier: the unscoped Feature::Crate
+            // enumerator shadows the Crate type name in this class scope.
+            class Crate crate;
+            QString crateName;
+            if (m_pLibrary->trackCollectionManager()
+                            ->internalCollection()
+                            ->crates()
+                            .readCrateById(crateId, &crate)) {
+                crateName = crate.getName();
+            }
+            const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToCrate(
+                    this,
+                    trackIds,
+                    crateId,
+                    m_pLibrary->trackCollectionManager(),
+                    crateName);
+            if (result.cancelled) {
+                return;
+            }
             m_pLibrary->trackCollectionManager()->unhideTracks(trackIds);
-            m_pLibrary->trackCollectionManager()
-                    ->internalCollection()
-                    ->addCrateTracks(crateId, trackIds);
+            if (!result.tracksToAdd.isEmpty()) {
+                m_pLibrary->trackCollectionManager()
+                        ->internalCollection()
+                        ->addCrateTracks(crateId, result.tracksToAdd);
+            }
         }
     }
 }
@@ -2870,9 +2904,26 @@ void WTrackMenu::addToAutoDJ(PlaylistDAO::AutoDJSendLoc loc) {
         }
     }
 
+    QList<TrackId> tracksToAdd = trackIds;
+    if (loc != PlaylistDAO::AutoDJSendLoc::REPLACE) {
+        const int autoDjPlaylistId = playlistDao.getPlaylistIdFromName(AUTODJ_TABLE);
+        const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+                this,
+                trackIds,
+                autoDjPlaylistId,
+                playlistDao,
+                tr("the Auto DJ queue"));
+        if (result.cancelled) {
+            return;
+        }
+        tracksToAdd = result.tracksToAdd;
+    }
+
     // TODO(XXX): Care whether the append succeeded.
     m_pLibrary->trackCollectionManager()->unhideTracks(trackIds);
-    playlistDao.addTracksToAutoDJQueue(trackIds, loc);
+    if (!tracksToAdd.isEmpty()) {
+        playlistDao.addTracksToAutoDJQueue(tracksToAdd, loc);
+    }
 }
 
 namespace {

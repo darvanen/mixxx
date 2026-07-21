@@ -1423,6 +1423,7 @@ add_library(
   src/library/dlgtrackinfomulti.cpp
   src/library/dlgtrackinfomulti.ui
   src/library/dlgtrackmetadataexport.cpp
+  src/library/duplicateaddconfirmation.cpp
   src/library/export/coverartcopyworker.cpp
   src/library/export/dlgtrackexport.ui
   src/library/export/trackexportdlg.cpp

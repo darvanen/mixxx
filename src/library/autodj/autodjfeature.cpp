@@ -1,5 +1,6 @@
 #include "library/autodj/autodjfeature.h"
 
+#include <QApplication>
 #include <QMenu>
 #include <QtDebug>
 
@@ -7,6 +8,7 @@
 #include "library/autodj/autodjprocessor.h"
 #include "library/autodj/dlgautodj.h"
 #include "library/dao/trackschema.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/library.h"
 #include "library/parser.h"
 #include "library/trackcollection.h"
@@ -251,8 +253,18 @@ bool AutoDJFeature::dropAccept(const QList<QUrl>& urls, QObject* pSource) {
         return false;
     }
 
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+            QApplication::activeWindow(),
+            trackIds,
+            m_iAutoDJPlaylistId,
+            m_playlistDao,
+            tr("the Auto DJ queue"));
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return false;
+    }
+
     // Return whether appendTracksToPlaylist succeeded.
-    return m_playlistDao.appendTracksToPlaylist(trackIds, m_iAutoDJPlaylistId);
+    return m_playlistDao.appendTracksToPlaylist(result.tracksToAdd, m_iAutoDJPlaylistId);
 }
 
 bool AutoDJFeature::dragMoveAccept(const QList<QUrl>& urls) {

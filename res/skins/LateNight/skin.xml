@@ -93,6 +93,9 @@
       <attribute persist="true" config_key="[LateNight],expand_samplers_9-16">0</attribute>
     <!-- Mic / Aux -->
       <attribute persist="true" config_key="[Skin],show_microphones">0</attribute>
+    <!-- Shortlist / Auto DJ queue side panel -->
+      <attribute persist="true" config_key="[Shortlist],show_panel">1</attribute>
+      <attribute config_key="[Shortlist],active_tab">0</attribute>
     <!-- Library -->
       <attribute config_key="[Skin],show_maximized_library">0</attribute>
       <attribute persist="true" config_key="[LateNight],max_lib_show_decks">1</attribute>
@@ -575,7 +578,9 @@
               </Children>
             </WidgetGroup><!-- regular/maximized library + skin settings menu -->
 
-            <!-- Auto DJ queue side panel -->
+            <!-- Auto DJ queue / Shortlist side panel. Visibility is bound to
+                 [Shortlist],show_panel, which the QUEUE toolbar toggle drives
+                 and which WAutoDJQueue forces on while Auto DJ is enabled. -->
             <WidgetGroup>
               <ObjectName>AutoDJQueueContainer</ObjectName>
               <Layout>vertical</Layout>
@@ -586,6 +591,10 @@
                   <SizePolicy>me,me</SizePolicy>
                 </AutoDJQueue>
               </Children>
+              <Connection>
+                <ConfigKey>[Shortlist],show_panel</ConfigKey>
+                <BindProperty>visible</BindProperty>
+              </Connection>
             </WidgetGroup><!-- AutoDJQueueContainer -->
 
           </Children>

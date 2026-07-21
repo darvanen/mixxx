@@ -1,9 +1,11 @@
 #include "library/playlisttablemodel.h"
 
+#include <QApplication>
 #include <algorithm>
 
 #include "library/dao/playlistdao.h"
 #include "library/dao/trackschema.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/queryutil.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
@@ -212,6 +214,19 @@ int PlaylistTableModel::addTracksWithTrackIds(const QModelIndex& insertionIndex,
         return 0;
     }
 
+    PlaylistDAO& playlistDao = m_pTrackCollectionManager->internalCollection()->getPlaylistDAO();
+    const QString playlistName = playlistDao.getPlaylistName(m_iPlaylistId);
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+            QApplication::activeWindow(),
+            trackIds,
+            m_iPlaylistId,
+            playlistDao,
+            playlistName);
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return 0;
+    }
+    const QList<TrackId>& tracksToInsert = result.tracksToAdd;
+
     const int positionColumn = fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION);
     int position = index(insertionIndex.row(), positionColumn).data().toInt();
 
@@ -224,15 +239,12 @@ int PlaylistTableModel::addTracksWithTrackIds(const QModelIndex& insertionIndex,
         *pOutInsertionPos = position;
     }
 
-    int tracksAdded = m_pTrackCollectionManager->internalCollection()->getPlaylistDAO().insertTracksIntoPlaylist(
-            trackIds, m_iPlaylistId, position);
+    int tracksAdded = playlistDao.insertTracksIntoPlaylist(
+            tracksToInsert, m_iPlaylistId, position);
 
-    if (trackIds.size() - tracksAdded > 0) {
-        QString playlistName = m_pTrackCollectionManager->internalCollection()
-                                       ->getPlaylistDAO()
-                                       .getPlaylistName(m_iPlaylistId);
+    if (tracksToInsert.size() - tracksAdded > 0) {
         qDebug() << "PlaylistTableModel::addTracks could not add"
-                 << trackIds.size() - tracksAdded
+                 << tracksToInsert.size() - tracksAdded
                  << "to playlist id" << m_iPlaylistId << "name" << playlistName;
     }
     return tracksAdded;
@@ -242,7 +254,19 @@ bool PlaylistTableModel::appendTrack(TrackId trackId) {
     if (!trackId.isValid()) {
         return false;
     }
-    return m_pTrackCollectionManager->internalCollection()->getPlaylistDAO().appendTrackToPlaylist(trackId, m_iPlaylistId);
+    PlaylistDAO& playlistDao = m_pTrackCollectionManager->internalCollection()->getPlaylistDAO();
+    QList<TrackId> trackIds;
+    trackIds.append(trackId);
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+            QApplication::activeWindow(),
+            trackIds,
+            m_iPlaylistId,
+            playlistDao,
+            playlistDao.getPlaylistName(m_iPlaylistId));
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return false;
+    }
+    return playlistDao.appendTrackToPlaylist(trackId, m_iPlaylistId);
 }
 
 void PlaylistTableModel::removeTrack(const QModelIndex& index) {

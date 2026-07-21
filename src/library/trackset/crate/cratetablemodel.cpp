@@ -1,8 +1,10 @@
 #include "library/trackset/crate/cratetablemodel.h"
 
+#include <QApplication>
 #include <QtDebug>
 
 #include "library/dao/trackschema.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/trackcollection.h"
 #include "library/trackcollectionmanager.h"
 #include "library/trackset/crate/crate.h"
@@ -107,8 +109,25 @@ bool CrateTableModel::addTrack(const QModelIndex& index, const QString& location
 
     QList<TrackId> trackIds;
     trackIds.append(pTrack->getId());
+
+    Crate crate;
+    QString crateName;
+    if (m_pTrackCollectionManager->internalCollection()->crates().readCrateById(
+                m_selectedCrate, &crate)) {
+        crateName = crate.getName();
+    }
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToCrate(
+            QApplication::activeWindow(),
+            trackIds,
+            m_selectedCrate,
+            m_pTrackCollectionManager,
+            crateName);
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return false;
+    }
+
     if (!m_pTrackCollectionManager->internalCollection()->addCrateTracks(
-                m_selectedCrate, trackIds)) {
+                m_selectedCrate, result.tracksToAdd)) {
         qDebug() << "CrateTableModel::addTrack:"
                  << "Failed to add track" << location << "to crate"
                  << m_selectedCrate;
@@ -163,17 +182,33 @@ int CrateTableModel::addTracksWithTrackIds(
         *pOutInsertionPos = 0;
     }
 
+    Crate crate;
+    QString crateName;
+    if (m_pTrackCollectionManager->internalCollection()->crates().readCrateById(
+                m_selectedCrate, &crate)) {
+        crateName = crate.getName();
+    }
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToCrate(
+            QApplication::activeWindow(),
+            trackIds,
+            m_selectedCrate,
+            m_pTrackCollectionManager,
+            crateName);
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return 0;
+    }
+
     // If a track is dropped but it isn't in the library, then add it because
     // the user probably dropped a file from outside Mixxx into this crate.
     if (!m_pTrackCollectionManager->internalCollection()->addCrateTracks(
-                m_selectedCrate, trackIds)) {
+                m_selectedCrate, result.tracksToAdd)) {
         qWarning() << "CrateTableModel::addTracks could not add"
-                   << trackIds.size() << "tracks to crate" << m_selectedCrate;
+                   << result.tracksToAdd.size() << "tracks to crate" << m_selectedCrate;
         return 0;
     }
 
     select();
-    return trackIds.size();
+    return result.tracksToAdd.size();
 }
 
 bool CrateTableModel::isLocked() {

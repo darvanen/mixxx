@@ -1,5 +1,6 @@
 #include "library/trackset/crate/cratefeature.h"
 
+#include <QApplication>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QMenu>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "analyzer/analyzerscheduledtrack.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/export/trackexportwizard.h"
 #include "library/library.h"
 #include "library/library_prefs.h"
@@ -256,7 +258,22 @@ bool CrateFeature::dropAcceptChild(
         return false;
     }
 
-    m_pTrackCollection->addCrateTracks(crateId, trackIds);
+    Crate crate;
+    QString crateName;
+    if (m_pTrackCollection->crates().readCrateById(crateId, &crate)) {
+        crateName = crate.getName();
+    }
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToCrate(
+            QApplication::activeWindow(),
+            trackIds,
+            crateId,
+            m_pLibrary->trackCollectionManager(),
+            crateName);
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return false;
+    }
+
+    m_pTrackCollection->addCrateTracks(crateId, result.tracksToAdd);
     return true;
 }
 

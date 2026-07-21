@@ -1,9 +1,11 @@
 #include "library/trackset/playlistfeature.h"
 
+#include <QApplication>
 #include <QMenu>
 #include <QSqlTableModel>
 #include <QtDebug>
 
+#include "library/duplicateaddconfirmation.h"
 #include "library/library.h"
 #include "library/parser.h"
 #include "library/playlisttablemodel.h"
@@ -148,8 +150,18 @@ bool PlaylistFeature::dropAcceptChild(
         return false;
     }
 
+    const mixxx::DuplicateAddResult result = mixxx::confirmDuplicateAddToPlaylist(
+            QApplication::activeWindow(),
+            trackIds,
+            playlistId,
+            m_playlistDao,
+            m_playlistDao.getPlaylistName(playlistId));
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return false;
+    }
+
     // Return whether appendTracksToPlaylist succeeded.
-    return m_playlistDao.appendTracksToPlaylist(trackIds, playlistId);
+    return m_playlistDao.appendTracksToPlaylist(result.tracksToAdd, playlistId);
 }
 
 bool PlaylistFeature::dragMoveAcceptChild(const QModelIndex& index, const QList<QUrl>& urls) {

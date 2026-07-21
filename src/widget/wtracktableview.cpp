@@ -9,6 +9,7 @@
 
 #include "control/controlobject.h"
 #include "library/dao/trackschema.h"
+#include "library/duplicateaddconfirmation.h"
 #include "library/library.h"
 #include "library/library_prefs.h"
 #include "library/librarytablemodel.h"
@@ -417,6 +418,36 @@ void WTrackTableView::initTrackMenu() {
 
 // slot
 void WTrackTableView::slotMouseDoubleClicked(const QModelIndex& index) {
+    auto* pTrackModel = getTrackModel();
+    VERIFY_OR_DEBUG_ASSERT(pTrackModel) {
+        return;
+    }
+
+    // Per-view overrides of the global TrackLoadAction preference.
+    if (m_doubleClickTarget == DoubleClickTarget::CopyToAutoDJ) {
+        // Shortlist tab: copy the track into the Auto DJ queue.
+        if (pTrackModel->hasCapabilities(TrackModel::Capability::AddToAutoDJ)) {
+            addToAutoDJ(PlaylistDAO::AutoDJSendLoc::BOTTOM);
+        }
+        return;
+    }
+    if (m_doubleClickTarget == DoubleClickTarget::ActivePanelTab &&
+            m_pShowPanelControl && m_pShowPanelControl->get() != 0.0) {
+        // Main library table with the side panel visible: the panel is the
+        // target. Add to whichever tab is open.
+        const bool shortlistActive = m_pActivePanelTabControl &&
+                static_cast<int>(m_pActivePanelTabControl->get()) == 1;
+        if (shortlistActive) {
+            addSelectionToShortlist();
+        } else if (pTrackModel->hasCapabilities(
+                           TrackModel::Capability::AddToAutoDJ)) {
+            addToAutoDJ(PlaylistDAO::AutoDJSendLoc::BOTTOM);
+        }
+        return;
+    }
+    // Otherwise (panel hidden, or an ordinary table) fall through to the
+    // global preference below.
+
     // Read the current TrackDoubleClickAction setting
     // TODO simplify this casting madness
     int doubleClickActionConfigValue =
@@ -427,11 +458,6 @@ void WTrackTableView::slotMouseDoubleClicked(const QModelIndex& index) {
                     doubleClickActionConfigValue);
 
     if (doubleClickAction == DlgPrefLibrary::TrackDoubleClickAction::Ignore) {
-        return;
-    }
-
-    auto* pTrackModel = getTrackModel();
-    VERIFY_OR_DEBUG_ASSERT(pTrackModel) {
         return;
     }
 
@@ -1647,9 +1673,70 @@ void WTrackTableView::addToAutoDJ(PlaylistDAO::AutoDJSendLoc loc) {
                                        ->internalCollection()
                                        ->getPlaylistDAO();
 
+    QList<TrackId> idsToAdd = trackIds;
+    // REPLACE clears the queue first, so duplicates are moot; only TOP/BOTTOM
+    // need the duplicate-add confirmation.
+    if (loc != PlaylistDAO::AutoDJSendLoc::REPLACE) {
+        const int autoDjPlaylistId =
+                playlistDao.getPlaylistIdFromName(AUTODJ_TABLE);
+        const mixxx::DuplicateAddResult result =
+                mixxx::confirmDuplicateAddToPlaylist(this,
+                        trackIds,
+                        autoDjPlaylistId,
+                        playlistDao,
+                        tr("the Auto DJ queue"));
+        if (result.cancelled || result.tracksToAdd.isEmpty()) {
+            return;
+        }
+        idsToAdd = result.tracksToAdd;
+    }
+
     // TODO(XXX): Care whether the append succeeded.
-    m_pLibrary->trackCollectionManager()->unhideTracks(trackIds);
-    playlistDao.addTracksToAutoDJQueue(trackIds, loc);
+    m_pLibrary->trackCollectionManager()->unhideTracks(idsToAdd);
+    playlistDao.addTracksToAutoDJQueue(idsToAdd, loc);
+}
+
+void WTrackTableView::addSelectionToShortlist() {
+    auto* pTrackModel = getTrackModel();
+    if (!pTrackModel) {
+        return;
+    }
+    const int shortlistPlaylistId = m_pLibrary->shortlistPlaylistId();
+    if (shortlistPlaylistId < 0) {
+        return;
+    }
+    const QList<TrackId> trackIds = getSelectedTrackIds();
+    if (trackIds.isEmpty()) {
+        return;
+    }
+    PlaylistDAO& playlistDao = m_pLibrary->trackCollectionManager()
+                                       ->internalCollection()
+                                       ->getPlaylistDAO();
+    const mixxx::DuplicateAddResult result =
+            mixxx::confirmDuplicateAddToPlaylist(this,
+                    trackIds,
+                    shortlistPlaylistId,
+                    playlistDao,
+                    tr("the Shortlist"));
+    if (result.cancelled || result.tracksToAdd.isEmpty()) {
+        return;
+    }
+    m_pLibrary->trackCollectionManager()->unhideTracks(result.tracksToAdd);
+    playlistDao.appendTracksToPlaylist(result.tracksToAdd, shortlistPlaylistId);
+}
+
+void WTrackTableView::setDoubleClickTarget(DoubleClickTarget target) {
+    m_doubleClickTarget = target;
+    if (target == DoubleClickTarget::ActivePanelTab && !m_pShowPanelControl) {
+        m_pShowPanelControl = new ControlProxy(
+                QStringLiteral("[Shortlist]"),
+                QStringLiteral("show_panel"),
+                this);
+        m_pActivePanelTabControl = new ControlProxy(
+                QStringLiteral("[Shortlist]"),
+                QStringLiteral("active_tab"),
+                this);
+    }
 }
 
 void WTrackTableView::addToAutoDJBottom() {

@@ -18,7 +18,10 @@
 #include "library/library_prefs.h"
 #include "library/librarycontrol.h"
 #include "library/libraryfeature.h"
+#include "library/dao/playlistdao.h"
+#include "library/dao/trackschema.h"
 #include "library/mixxxlibraryfeature.h"
+#include "library/playlisttablemodel.h"
 #include "library/recording/recordingfeature.h"
 #include "library/rekordbox/rekordboxfeature.h"
 #include "library/rhythmbox/rhythmboxfeature.h"
@@ -72,6 +75,7 @@ Library::Library(
           m_pSidebarModel(make_parented<SidebarModel>(this)),
           m_pLibraryControl(make_parented<LibraryControl>(this)),
           m_pLibraryWidget(nullptr),
+          m_shortlistPlaylistId(kInvalidPlaylistId),
           m_pKeyNotation(std::make_unique<ControlObject>(
                   mixxx::library::prefs::kKeyNotationConfigKey, false)) {
     qRegisterMetaType<LibraryRemovalType>("LibraryRemovalType");
@@ -80,6 +84,28 @@ Library::Library(
             &TrackCollectionManager::libraryScanFinished,
             this,
             &Library::slotRefreshLibraryModels);
+
+    // Persistent Shortlist: find (or create once) the reserved hidden playlist
+    // and bind a dedicated model to it. Owned by the Library so the side-panel
+    // Shortlist tab and the library-table double-click share one instance.
+    {
+        PlaylistDAO& playlistDao =
+                m_pTrackCollectionManager->internalCollection()->getPlaylistDAO();
+        m_shortlistPlaylistId = playlistDao.getPlaylistIdFromName(SHORTLIST_TABLE);
+        if (m_shortlistPlaylistId < 0) {
+            m_shortlistPlaylistId = playlistDao.createPlaylist(
+                    SHORTLIST_TABLE, PlaylistDAO::PLHT_SHORTLIST);
+        }
+        VERIFY_OR_DEBUG_ASSERT(m_shortlistPlaylistId >= 0) {
+            qWarning() << "Failed to create the Shortlist playlist";
+        }
+        else {
+            m_pShortlistTableModel = make_parented<PlaylistTableModel>(
+                    this, m_pTrackCollectionManager, "mixxx.db.model.shortlist");
+            m_pShortlistTableModel->selectPlaylist(m_shortlistPlaylistId);
+            m_pShortlistTableModel->select();
+        }
+    }
 
     // TODO(rryan) -- turn this construction / adding of features into a static
     // method or something -- CreateDefaultLibrary
@@ -408,6 +434,11 @@ void Library::bindLibraryWidget(
             m_pConfig,
             this,
             m_pLibraryWidget->getTrackTableBackgroundColorOpacity());
+    // Main browse table: a double-click targets whichever side-panel tab
+    // (Queue or Shortlist) is open while the panel is visible, and otherwise
+    // falls back to the global TrackLoadAction preference.
+    pTrackTableView->setDoubleClickTarget(
+            WTrackTableView::DoubleClickTarget::ActivePanelTab);
     pTrackTableView->installEventFilter(pKeyboard);
     connect(this,
             &Library::showTrackModel,
@@ -828,4 +859,8 @@ PlaylistTableModel* Library::autoDJTableModel() const {
         return nullptr;
     }
     return m_pAutoDJFeature->getTableModel();
+}
+
+PlaylistTableModel* Library::shortlistTableModel() const {
+    return m_pShortlistTableModel.get();
 }

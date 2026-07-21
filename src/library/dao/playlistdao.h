@@ -20,6 +20,11 @@ class PlaylistDAO : public QObject, public virtual DAO {
         PLHT_NOT_HIDDEN = 0,
         PLHT_AUTO_DJ = 1,
         PLHT_SET_LOG = 2,
+        // A single reserved, hidden playlist holding the user's shortlist of
+        // candidate tracks. Like PLHT_AUTO_DJ it is never shown in the
+        // Playlists sidebar tree; it is surfaced only through the Shortlist
+        // tab of the side panel.
+        PLHT_SHORTLIST = 3,
         PLHT_UNKNOWN = -1
     };
 

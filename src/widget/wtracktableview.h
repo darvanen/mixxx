@@ -91,6 +91,23 @@ class WTrackTableView : public WLibraryTableView {
         m_sourceIdentifier = sourceIdentifier;
     }
 
+    /// What a double-click on a row does, overriding the global
+    /// [Library],TrackLoadAction preference for specific views.
+    enum class DoubleClickTarget {
+        /// Follow the global TrackLoadAction preference (load to deck / add to
+        /// Auto DJ). Used by every ordinary table.
+        Default,
+        /// Main library browse table: add the track to whichever side-panel
+        /// tab (Queue or Shortlist) is open; when the panel is hidden, fall
+        /// back to the global preference.
+        ActivePanelTab,
+        /// Shortlist tab: copy the track into the Auto DJ queue.
+        CopyToAutoDJ,
+    };
+    // Defined in the .cpp: for ActivePanelTab it lazily creates the control
+    // proxies used to read the panel state.
+    void setDoubleClickTarget(DoubleClickTarget target);
+
     // Color for the table items' focus border. Default: white
     // Used by table delegates.
     static constexpr QColor kDefaultFocusBorderColor = QColor(0xff, 0xff, 0xff);
@@ -172,6 +189,9 @@ class WTrackTableView : public WLibraryTableView {
 
   private:
     void addToAutoDJ(PlaylistDAO::AutoDJSendLoc loc);
+    /// Append the current selection to the persistent Shortlist playlist,
+    /// via the duplicate-add confirmation.
+    void addSelectionToShortlist();
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragLeaveEvent(QDragLeaveEvent* event) override;
@@ -209,6 +229,11 @@ class WTrackTableView : public WLibraryTableView {
 
     const double m_backgroundColorOpacity;
     QString m_sourceIdentifier;
+    DoubleClickTarget m_doubleClickTarget = DoubleClickTarget::Default;
+    // Panel-state proxies, created lazily only for the ActivePanelTab library
+    // table (parented to this). Null on every other table.
+    ControlProxy* m_pShowPanelControl = nullptr;
+    ControlProxy* m_pActivePanelTabControl = nullptr;
     QColor m_focusBorderColor;
     QColor m_trackPlayedColor;
     QColor m_trackMissingColor;
